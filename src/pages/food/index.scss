@@ -1,0 +1,23 @@
+.food-card {
+  padding: 37rpx 32rpx 62rpx;
+}
+
+.food-title {
+  display: block;
+  margin-bottom: 14rpx;
+}
+
+.reaction-card {
+  padding: 39rpx 32rpx;
+}
+
+.reaction-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 16rpx;
+}
+
+.reaction-grid .icon-choice {
+  width: auto;
+  height: 122rpx;
+}

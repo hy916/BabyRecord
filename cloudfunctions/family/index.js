@@ -1,0 +1,184 @@
+const cloud = require('wx-server-sdk')
+
+cloud.init({
+  env: cloud.DYNAMIC_CURRENT_ENV
+})
+
+const db = cloud.database()
+
+const families = db.collection('families')
+const members = db.collection('family_members')
+const invites = db.collection('invites')
+
+function randomToken () {
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
+}
+
+function assertOpenid (openid) {
+  if (!openid) {
+    throw new Error('未获取到用户身份')
+  }
+}
+
+async function isFamilyMember (familyId, openid) {
+  if (!familyId || !openid) return false
+  const result = await members.where({ familyId, openid }).limit(1).get()
+  return result.data.length > 0
+}
+
+async function assertFamilyMember (familyId, openid) {
+  const ok = await isFamilyMember(familyId, openid)
+  if (!ok) {
+    throw new Error('无权访问该家庭')
+  }
+}
+
+async function buildFamily (familyId, openid) {
+  const familyResult = await families.doc(familyId).get()
+  const memberResult = await members.where({ familyId }).get()
+  const family = familyResult.data
+  return {
+    ...family,
+    id: family._id,
+    members: memberResult.data.map(member => ({
+      id: member._id,
+      name: member.openid === openid ? '我' : member.name || member.role || '家人',
+      role: member.role || '家人',
+      joinedAt: member.joinedAt || Date.now(),
+      isOwner: member.openid === openid
+    }))
+  }
+}
+
+async function createFamily (openid, babyName) {
+  const now = Date.now()
+  const familyResult = await families.add({
+    data: {
+      babyName: babyName || '',
+      ownerOpenid: openid,
+      createdAt: now,
+      updatedAt: now
+    }
+  })
+  const familyId = familyResult._id
+  await members.add({
+    data: {
+      familyId,
+      openid,
+      name: '我',
+      role: '家人',
+      joinedAt: now,
+      isOwner: true
+    }
+  })
+  return buildFamily(familyId, openid)
+}
+
+async function ensureFamily (event, openid) {
+  const familyId = event.familyId
+  if (familyId && await isFamilyMember(familyId, openid)) {
+    if (event.babyName) {
+      await families.doc(familyId).update({
+        data: {
+          babyName: event.babyName,
+          updatedAt: Date.now()
+        }
+      })
+    }
+    return buildFamily(familyId, openid)
+  }
+  return createFamily(openid, event.babyName)
+}
+
+async function updateBaby (event, openid) {
+  await assertFamilyMember(event.familyId, openid)
+  await families.doc(event.familyId).update({
+    data: {
+      babyName: event.babyName || '',
+      updatedAt: Date.now()
+    }
+  })
+  return buildFamily(event.familyId, openid)
+}
+
+async function updateMyRole (event, openid) {
+  await assertFamilyMember(event.familyId, openid)
+  const role = event.role || '家人'
+  const result = await members.where({ familyId: event.familyId, openid }).limit(1).get()
+  const member = result.data[0]
+  if (!member) throw new Error('无权访问该家庭')
+  await members.doc(member._id).update({
+    data: {
+      role,
+      updatedAt: Date.now()
+    }
+  })
+  return buildFamily(event.familyId, openid)
+}
+
+async function createInvite (event, openid) {
+  await assertFamilyMember(event.familyId, openid)
+  const token = randomToken()
+  const now = Date.now()
+  await invites.add({
+    data: {
+      token,
+      familyId: event.familyId,
+      role: event.role || '家人',
+      createdBy: openid,
+      createdAt: now,
+      expiresAt: now + 7 * 24 * 60 * 60 * 1000,
+      used: false
+    }
+  })
+  return { token }
+}
+
+async function joinFamily (event, openid) {
+  let familyId = event.familyId
+  let role = event.role || '家人'
+
+  if (event.token) {
+    const inviteResult = await invites.where({ token: event.token }).limit(1).get()
+    const invite = inviteResult.data[0]
+    if (!invite || invite.expiresAt < Date.now()) {
+      throw new Error('邀请已失效')
+    }
+    familyId = invite.familyId
+    role = invite.role || role
+  }
+
+  if (!familyId) {
+    return createFamily(openid, event.babyName)
+  }
+
+  const existed = await members.where({ familyId, openid }).limit(1).get()
+  if (existed.data.length === 0) {
+    await members.add({
+      data: {
+        familyId,
+        openid,
+        name: '我',
+        role,
+        joinedAt: Date.now(),
+        isOwner: false
+      }
+    })
+  }
+
+  return buildFamily(familyId, openid)
+}
+
+exports.main = async (event) => {
+  const { OPENID } = cloud.getWXContext()
+  assertOpenid(OPENID)
+
+  const action = event.action
+  if (action === 'ensureFamily') return { family: await ensureFamily(event, OPENID) }
+  if (action === 'updateBaby') return { family: await updateBaby(event, OPENID) }
+  if (action === 'updateMyRole') return { family: await updateMyRole(event, OPENID) }
+  if (action === 'createInvite') return createInvite(event, OPENID)
+  if (action === 'joinFamily') return { family: await joinFamily(event, OPENID) }
+
+  throw new Error(`未知家庭操作：${action}`)
+}

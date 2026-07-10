@@ -1,0 +1,371 @@
+import { ReactNode, useState } from 'react'
+import { Picker, Text, Textarea, View } from '@tarojs/components'
+import Taro from '@tarojs/taro'
+import { isBabyInfoComplete } from '../utils/baby'
+import { DateTimeValue, currentTimeValue, formatDateLabel, pad, todayValue } from '../utils/records'
+
+type Children = {
+  children: ReactNode
+}
+
+type TabItem = {
+  key: string
+  label: string
+}
+
+const cx = (...names: Array<string | false | undefined>) => names.filter(Boolean).join(' ')
+
+function recentDateOptions (days = 31) {
+  const now = new Date()
+  return Array.from({ length: days }, (_, index) => {
+    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - index)
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  })
+}
+
+const hourOptions = Array.from({ length: 24 }, (_, index) => pad(index))
+const minuteOptions = Array.from({ length: 60 }, (_, index) => pad(index))
+
+export function Capsule () {
+  return (
+    <View className='capsule'>
+      <Text className='capsule-dots'>•••</Text>
+      <View className='capsule-divider' />
+      <View className='capsule-circle' />
+    </View>
+  )
+}
+
+export function StatusLine ({ compact = false }: { compact?: boolean }) {
+  return (
+    <View className={cx('status-line', compact && 'status-line--compact')}>
+      <Text className='status-time'>{compact ? '01:31' : '01:32'}</Text>
+      <View className='status-icons'>
+        {compact && <Text className='speed'>0.02{'\n'}KB/S</Text>}
+        {compact && <Text className='wifi'>⌒</Text>}
+        <Text>5G ▮▮▮</Text>
+        <Text>5G ▮▮▮</Text>
+        <Text className='battery'>{compact ? '49' : '52'}</Text>
+        <Text>↯</Text>
+      </View>
+    </View>
+  )
+}
+
+export function NavBar ({ title }: { title: string }) {
+  return (
+    <>
+      <StatusLine />
+      <View className='nav-bar'>
+        <Text className='back' onClick={() => Taro.navigateBack()}>‹</Text>
+        <Text className='nav-title'>{title}</Text>
+        <Capsule />
+      </View>
+    </>
+  )
+}
+
+export function PageShell ({
+  title,
+  tabs,
+  children,
+  onSave,
+  saveText = '保存记录',
+  onDelete
+}: Children & { title: string; tabs?: ReactNode; onSave?: () => void | Promise<void>; saveText?: string; onDelete?: () => void | Promise<void> }) {
+  return (
+    <View className='page-shell'>
+      <View className='sr-title'>{title}</View>
+      {tabs}
+      <View className='record-content'>{children}</View>
+      <SaveButton onSave={onSave} saveText={saveText} onDelete={onDelete} />
+    </View>
+  )
+}
+
+export function Tabs ({
+  items,
+  active,
+  onChange
+}: {
+  items: TabItem[]
+  active: string
+  onChange: (key: string) => void
+}) {
+  return (
+    <View className='tabs'>
+      {items.map(item => (
+        <View
+          key={item.key}
+          className={cx('tab-item', active === item.key && 'tab-item--active')}
+          onClick={() => onChange(item.key)}
+        >
+          <Text>{item.label}</Text>
+          {active === item.key && <View className='tab-line' />}
+        </View>
+      ))}
+    </View>
+  )
+}
+
+export function Card ({ children, className }: Children & { className?: string }) {
+  return <View className={cx('card', className)}>{children}</View>
+}
+
+export function FieldRow ({
+  label,
+  value,
+  muted = false,
+  status,
+  last = false
+}: {
+  label: string
+  value: ReactNode
+  muted?: boolean
+  status?: ReactNode
+  last?: boolean
+}) {
+  return (
+    <View className={cx('field-row', last && 'field-row--last')}>
+      <Text className='field-label'>{label}</Text>
+      <View className='row-right'>
+        <View className={cx('value-pill', muted && 'value-pill--muted')}>
+          <Text>{value}</Text>
+          <Text className='chevron'>›</Text>
+        </View>
+        {status}
+      </View>
+    </View>
+  )
+}
+
+export function DateTimeRow ({
+  label,
+  initialDate = todayValue(),
+  initialTime = currentTimeValue(),
+  optional = false,
+  onChange,
+  last = false
+}: {
+  label: string
+  initialDate?: string
+  initialTime?: string
+  optional?: boolean
+  onChange?: (value: DateTimeValue) => void
+  last?: boolean
+}) {
+  const [date, setDate] = useState(optional ? '' : initialDate)
+  const [time, setTime] = useState(optional ? '' : initialTime)
+  const empty = optional && (!date || !time)
+  const dateOptions = recentDateOptions()
+  const currentDate = date || todayValue()
+  const [currentHour = hourOptions[0], currentMinute = minuteOptions[0]] = (time || currentTimeValue()).split(':')
+  const pickerValue = [
+    Math.max(0, dateOptions.indexOf(currentDate)),
+    Math.max(0, hourOptions.indexOf(currentHour)),
+    Math.max(0, minuteOptions.indexOf(currentMinute))
+  ]
+
+  const fillNow = () => {
+    const next = { date: todayValue(), time: currentTimeValue() }
+    setDate(next.date)
+    setTime(next.time)
+    onChange?.(next)
+  }
+
+  const changeDateTime = (value: number[]) => {
+    const nextDate = dateOptions[value[0]] || todayValue()
+    const nextTime = `${hourOptions[value[1]] || currentHour}:${minuteOptions[value[2]] || currentMinute}`
+    setDate(nextDate)
+    setTime(nextTime)
+    onChange?.({ date: nextDate, time: nextTime })
+  }
+
+  return (
+    <View className={cx('field-row', last && 'field-row--last')}>
+      <Text className='field-label'>{label}</Text>
+      <View className='row-right'>
+        {empty ? (
+          <View className='value-pill value-pill--muted' onClick={fillNow}>
+            <Text>稍后填写</Text>
+            <Text className='chevron'>›</Text>
+          </View>
+        ) : (
+          <Picker
+            mode='multiSelector'
+            range={[dateOptions.map(formatDateLabel), hourOptions, minuteOptions]}
+            value={pickerValue}
+            onChange={(event) => changeDateTime(event.detail.value as number[])}
+          >
+            <View className='value-pill date-time-pill'>
+              <Text className='date-part'>{formatDateLabel(currentDate)}</Text>
+              <Text className='time-part'>{time || currentTimeValue()}</Text>
+              <Text className='chevron'>›</Text>
+            </View>
+          </Picker>
+        )}
+      </View>
+    </View>
+  )
+}
+
+export function SelectRow ({
+  label,
+  options,
+  initial = 0,
+  suffix = '',
+  muted = false,
+  status,
+  onChange,
+  last = false
+}: {
+  label: string
+  options: string[]
+  initial?: number
+  suffix?: string
+  muted?: boolean
+  status?: ReactNode
+  onChange?: (value: string, index: number) => void
+  last?: boolean
+}) {
+  const safeInitial = Math.max(0, Math.min(initial, options.length - 1))
+  const [index, setIndex] = useState(safeInitial)
+  const changeValue = (nextIndex: number) => {
+    setIndex(nextIndex)
+    onChange?.(`${options[nextIndex]}${suffix}`, nextIndex)
+  }
+
+  return (
+    <View className={cx('field-row', last && 'field-row--last')}>
+      <Text className='field-label'>{label}</Text>
+      <View className='row-right'>
+        <Picker
+          mode='selector'
+          range={options}
+          value={index}
+          onChange={(event) => changeValue(Number(event.detail.value))}
+        >
+          <View className={cx('value-pill', muted && 'value-pill--muted')}>
+            <Text>{options[index]}{suffix}</Text>
+            <Text className='chevron'>›</Text>
+          </View>
+        </Picker>
+        {status}
+      </View>
+    </View>
+  )
+}
+
+export function NoteCard ({ placeholder, initialValue = '', onChange }: { placeholder: string; initialValue?: string; onChange?: (value: string) => void }) {
+  const [value, setValue] = useState(initialValue)
+  return (
+    <Card className='note-card'>
+      <Text className='section-title'>备注</Text>
+      <Textarea
+        className='note-input'
+        placeholder={placeholder}
+        placeholderClass='note-placeholder'
+        value={value}
+        maxlength={200}
+        onInput={(event) => {
+          const next = String(event.detail.value)
+          setValue(next)
+          onChange?.(next)
+          return event.detail.value
+        }}
+      />
+    </Card>
+  )
+}
+
+export function SaveButton ({ onSave, saveText = '保存记录', onDelete }: { onSave?: () => void | Promise<void>; saveText?: string; onDelete?: () => void | Promise<void> }) {
+  const [saving, setSaving] = useState(false)
+  const handleSave = async () => {
+    if (saving) return
+    if (!isBabyInfoComplete()) {
+      Taro.showModal({
+        title: '请先填写宝宝信息',
+        content: '宝宝信息填写完整后，才能保存记录。',
+        cancelText: '取消',
+        confirmText: '去填写',
+        confirmColor: '#f75b9c',
+        success: result => {
+          if (result.confirm) {
+            Taro.navigateTo({ url: '/pages/index/index?editBaby=1' })
+          }
+        }
+      })
+      return
+    }
+
+    setSaving(true)
+    if (onSave) {
+      try {
+        await onSave()
+      } finally {
+        setSaving(false)
+      }
+      return
+    }
+    Taro.showToast({ title: '已保存', icon: 'success' })
+    setSaving(false)
+  }
+
+  return (
+    <View className={`save-wrap ${onDelete ? 'save-wrap--dual' : ''}`} catchMove>
+      {onDelete ? (
+        <View
+          className='delete-button'
+          onClick={() => {
+            if (!saving) void onDelete()
+          }}
+        >
+          删除记录
+        </View>
+      ) : null}
+      <View
+        className='save-button'
+        onClick={handleSave}
+      >
+        {saving ? '保存中...' : saveText}
+      </View>
+    </View>
+  )
+}
+
+export function TipCard ({
+  icon,
+  children,
+  tone = 'blue'
+}: Children & { icon: string; tone?: 'blue' | 'pink' }) {
+  return (
+    <View className={cx('tip-card', tone === 'pink' && 'tip-card--pink')}>
+      <Text className='tip-icon'>{icon}</Text>
+      <Text className='tip-text'>{children}</Text>
+    </View>
+  )
+}
+
+export function Segment ({
+  items,
+  active,
+  onChange
+}: {
+  items: TabItem[]
+  active: string
+  onChange: (key: string) => void
+}) {
+  return (
+    <View className='segment'>
+      {items.map(item => (
+        <View
+          key={item.key}
+          className={cx('segment-item', active === item.key && 'segment-item--active')}
+          onClick={() => onChange(item.key)}
+        >
+          {item.label}
+        </View>
+      ))}
+    </View>
+  )
+}

@@ -1,0 +1,82 @@
+import { useState } from 'react'
+import { View } from '@tarojs/components'
+import Taro, { useRouter } from '@tarojs/taro'
+import { DateTimeRow, NoteCard, PageShell, TipCard, Card } from '../../components/ui'
+import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
+import { DateTimeValue, nowDateTime, saveRecord, updateRecord } from '../../utils/records'
+import './index.scss'
+
+export default function SleepPage () {
+  const router = useRouter()
+  const editId = parseEditId(router.params.editId)
+  const editingRecord = getEditRecord(editId, 'sleep')
+  const detailMatch = editingRecord?.detail.match(/(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})/)
+  const initialSleepAt = editingRecord
+    ? {
+        date: String(editingRecord.meta?.sleepStartDate || editingRecord.date),
+        time: String(editingRecord.meta?.sleepStartTime || detailMatch?.[1] || editingRecord.time)
+      }
+    : nowDateTime()
+  const initialWakeAt = editingRecord && (editingRecord.meta?.sleepEndTime || detailMatch?.[2])
+    ? {
+        date: String(editingRecord.meta?.sleepEndDate || editingRecord.date),
+        time: String(editingRecord.meta?.sleepEndTime || detailMatch?.[2])
+      }
+    : undefined
+  const [sleepAt, setSleepAt] = useState<DateTimeValue>(initialSleepAt)
+  const [wakeAt, setWakeAt] = useState<DateTimeValue | undefined>(initialWakeAt)
+  const [note, setNote] = useState(editingRecord?.note || '')
+  const isEditing = Boolean(editingRecord)
+  const save = async () => {
+    const nextRecord = {
+      type: 'sleep' as const,
+      icon: '🌙',
+      title: '睡眠',
+      detail: wakeAt ? `${sleepAt.time} - ${wakeAt.time}` : `${sleepAt.time} 入睡`,
+      date: sleepAt.date,
+      time: sleepAt.time,
+      meta: {
+        sleepStartDate: sleepAt.date,
+        sleepStartTime: sleepAt.time,
+        sleepEndDate: wakeAt?.date,
+        sleepEndTime: wakeAt?.time,
+        sleepCompleted: Boolean(wakeAt)
+      },
+      note
+    }
+    if (editingRecord) {
+      await updateRecord(editingRecord.id, nextRecord)
+      Taro.showToast({ title: '已更新', icon: 'success' })
+    } else {
+      await saveRecord(nextRecord)
+      Taro.showToast({ title: '已保存', icon: 'success' })
+    }
+    backAfterMutation()
+  }
+
+  return (
+    <PageShell
+      title={isEditing ? '编辑睡眠' : '记录睡眠'}
+      onSave={save}
+      saveText={isEditing ? '保存修改' : '保存记录'}
+      onDelete={editingRecord ? () => confirmDeleteRecord(editingRecord) : undefined}
+    >
+      <Card>
+        <DateTimeRow label='入睡时间' initialDate={sleepAt.date} initialTime={sleepAt.time} onChange={setSleepAt} />
+        <DateTimeRow
+          key={initialWakeAt ? 'wake-filled' : 'wake-empty'}
+          label='起床时间'
+          initialDate={initialWakeAt?.date}
+          initialTime={initialWakeAt?.time}
+          optional={!initialWakeAt}
+          onChange={setWakeAt}
+          last
+        />
+      </Card>
+
+      <NoteCard placeholder='记录宝宝的睡眠情况，比如是否哄睡、夜醒次数等' initialValue={note} onChange={setNote} />
+      <TipCard icon='🌙'>睡眠小贴士记录宝宝的入睡和醒来时间，有助于建立良好的作息规律。睡醒时间可以稍后补充。</TipCard>
+      <View className='sleep-page-space' />
+    </PageShell>
+  )
+}

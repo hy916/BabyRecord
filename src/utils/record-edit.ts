@@ -1,0 +1,57 @@
+import Taro from '@tarojs/taro'
+import { BabyRecord, RecordType, deleteRecord, getRecords } from './records'
+
+export const recordTypeLabels: Record<RecordType, string> = {
+  feed: '喂奶',
+  diaper: '尿布',
+  sleep: '睡眠',
+  pump: '吸奶',
+  food: '辅食',
+  temperature: '体温'
+}
+
+export function parseEditId (value: unknown) {
+  return typeof value === 'string' ? decodeURIComponent(value) : ''
+}
+
+export function getEditRecord (id: string | undefined, type: RecordType) {
+  if (!id) return undefined
+  return getRecords().find(record => record.id === id && record.type === type)
+}
+
+export function routeForRecordEdit (record: BabyRecord) {
+  const query = `editId=${encodeURIComponent(record.id)}`
+  if (record.type === 'feed') {
+    const feedKind = String(record.meta?.feedKind || (record.title.includes('母乳亲喂') ? 'breast' : record.title.includes('母乳瓶喂') ? 'bottle' : 'formula'))
+    return `/pages/feed/index?tab=${feedKind}&${query}`
+  }
+
+  const pathByType: Record<Exclude<RecordType, 'feed'>, string> = {
+    diaper: '/pages/diaper/index',
+    sleep: '/pages/sleep/index',
+    pump: '/pages/pump/index',
+    food: '/pages/food/index',
+    temperature: '/pages/temperature/index'
+  }
+  return `${pathByType[record.type]}?${query}`
+}
+
+export function backAfterMutation () {
+  setTimeout(() => Taro.navigateBack(), 500)
+}
+
+export function confirmDeleteRecord (record: BabyRecord, afterDelete = backAfterMutation) {
+  Taro.showModal({
+    title: '删除记录',
+    content: `确定删除这条${recordTypeLabels[record.type]}记录吗？`,
+    confirmText: '删除',
+    confirmColor: '#f75b9c',
+    success: result => {
+      if (!result.confirm) return
+      void deleteRecord(record.id).then(() => {
+        Taro.showToast({ title: '已删除', icon: 'success' })
+        afterDelete()
+      })
+    }
+  })
+}

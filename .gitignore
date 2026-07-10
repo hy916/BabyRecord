@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+deploy_versions/
+.temp/
+.rn_temp/
+
+# Taro / tool caches
+.swc/
+.taro/
+.cache/
+.eslintcache
+.stylelintcache
+
+# CodeGraph local index data
+.codegraph/*
+!.codegraph/.gitignore
+
+# Local environment
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.local
+
+# WeChat DevTools personal settings
+project.private.config.json
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/

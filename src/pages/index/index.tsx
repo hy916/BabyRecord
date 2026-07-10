@@ -1,0 +1,1409 @@
+import { useEffect, useRef, useState } from 'react'
+import { Button, Image, Input, Picker, Switch, Text, View } from '@tarojs/components'
+import Taro, { useDidShow, useLoad, useShareAppMessage } from '@tarojs/taro'
+import { babyStorageKey, isBabyInfoComplete } from '../../utils/baby'
+import { cacheFamily, createFamilyInvite, ensureCloudFamily, familyStorageKey, joinFamilyByInvite, updateCloudFamilyBaby, updateCloudFamilyMemberRole, type FamilyInfo } from '../../utils/family'
+import { appIcons, iconForRecordType, recordIcons } from '../../utils/icons'
+import { routeForRecordEdit } from '../../utils/record-edit'
+import { ReminderSettings, createDefaultReminderSettings, normalizeReminderSettings, reminderStorageKey, requestFeedingReminderSubscription } from '../../utils/reminder'
+import { BabyRecord, RecordType, countToday, currentTimeValue, fetchRecordsFromCloud, getRecords, pad, recordsStorageKey, relativeRecordLabel, watchFamilyRecords } from '../../utils/records'
+import './index.scss'
+
+type QuickAction = {
+  title: string
+  desc: string
+  icon: string
+  path: string
+  tone: string
+  recordType: RecordType
+}
+
+const actionTemplates: QuickAction[] = [
+  { title: '记喂奶', desc: '未开始', icon: recordIcons.feed, path: '/pages/feed/index?tab=formula', tone: 'pink', recordType: 'feed' },
+  { title: '换尿布', desc: '未开始', icon: recordIcons.diaper, path: '/pages/diaper/index', tone: 'cream', recordType: 'diaper' },
+  { title: '记睡眠', desc: '未开始', icon: recordIcons.sleep, path: '/pages/sleep/index', tone: 'blue', recordType: 'sleep' },
+  { title: '记吸奶', desc: '未开始', icon: recordIcons.pump, path: '/pages/pump/index', tone: 'purple', recordType: 'pump' },
+  { title: '记辅食', desc: '未开始', icon: recordIcons.food, path: '/pages/food/index', tone: 'green', recordType: 'food' },
+  { title: '记体温', desc: '未开始', icon: recordIcons.temperature, path: '/pages/temperature/index', tone: 'red', recordType: 'temperature' }
+]
+
+const recordTypeLabels: Record<RecordType, string> = {
+  feed: '喂奶',
+  diaper: '尿布',
+  sleep: '睡眠',
+  pump: '吸奶',
+  food: '辅食',
+  temperature: '体温'
+}
+
+type BabyInfo = {
+  name: string
+  gender: '' | '男' | '女'
+  birthday: string
+  birthTime: string
+  birthWeight: string
+  birthLength: string
+  gestationalWeeks: string
+  gestationalDays: string
+  deliveryType: '' | '顺产' | '剖腹产'
+  caregiverRole: string
+}
+
+type QuickGridRect = {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+type BabyDataPackage = {
+  app: 'BabyRecord'
+  version: 1
+  exportedAt: number
+  baby: BabyInfo
+  family: FamilyInfo
+  reminderSettings: ReminderSettings
+  quickActionOrder: RecordType[]
+  records: BabyRecord[]
+}
+
+const quickActionOrderStorageKey = 'baby-quick-action-order'
+const genders: BabyInfo['gender'][] = ['男', '女']
+const gestationalWeekOptions = Array.from({ length: 19 }, (_, index) => `${index + 24}周`)
+const gestationalDayOptions = Array.from({ length: 7 }, (_, index) => `${index}天`)
+const deliveryTypes: BabyInfo['deliveryType'][] = ['顺产', '剖腹产']
+const familyRoles = ['爸爸', '妈妈', '爷爷奶奶', '外公外婆', '其他家人']
+const caregiverRoles = ['爸爸', '妈妈', '爷爷', '奶奶', '外公', '外婆', '其他']
+const reminderRecordTypes: RecordType[] = ['feed', 'diaper', 'sleep', 'pump', 'food', 'temperature']
+const defaultQuickActionOrder = actionTemplates.map(item => item.recordType)
+
+function createDefaultBaby (): BabyInfo {
+  return {
+    name: '',
+    gender: '',
+    birthday: '',
+    birthTime: '',
+    birthWeight: '',
+    birthLength: '',
+    gestationalWeeks: '',
+    gestationalDays: '',
+    deliveryType: '',
+    caregiverRole: ''
+  }
+}
+
+function createId (prefix: string) {
+  return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+}
+
+function createDefaultFamily (babyName = ''): FamilyInfo {
+  const createdAt = Date.now()
+  return {
+    id: createId('family'),
+    babyName,
+    createdAt,
+    cloudReady: false,
+    members: [
+      {
+        id: createId('member'),
+        name: '我',
+        role: '家人',
+        joinedAt: createdAt,
+        isOwner: true
+      }
+    ]
+  }
+}
+
+function normalizeQuickActionOrder (saved?: unknown): RecordType[] {
+  const order = Array.isArray(saved) ? saved : []
+  const validOrder = order.reduce<RecordType[]>((result, type) => {
+    if (defaultQuickActionOrder.includes(type as RecordType) && !result.includes(type as RecordType)) {
+      result.push(type as RecordType)
+    }
+    return result
+  }, [])
+  return [
+    ...validOrder,
+    ...defaultQuickActionOrder.filter(type => !validOrder.includes(type))
+  ]
+}
+
+function moveQuickAction (order: RecordType[], fromType: RecordType, toType: RecordType) {
+  const fromIndex = order.indexOf(fromType)
+  const toIndex = order.indexOf(toType)
+  if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return order
+
+  const next = [...order]
+  const [moved] = next.splice(fromIndex, 1)
+  next.splice(toIndex, 0, moved)
+  return next
+}
+
+function openPage (path: string) {
+  Taro.navigateTo({ url: path })
+}
+
+function todayValue () {
+  const now = new Date()
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
+function decodeQueryValue (value?: string) {
+  if (!value) return ''
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+function calcAge (birthday: string, birthTime = '00:00') {
+  if (!birthday) return '出生日期未填写'
+  const birth = new Date(`${birthday}T${birthTime || '00:00'}:00`)
+  const now = new Date()
+  if (Number.isNaN(birth.getTime()) || birth > now) return '0个月0天'
+
+  let months = (now.getFullYear() - birth.getFullYear()) * 12 + now.getMonth() - birth.getMonth()
+  let anchor = new Date(birth)
+  anchor.setMonth(birth.getMonth() + months)
+
+  if (anchor > now) {
+    months -= 1
+    anchor = new Date(birth)
+    anchor.setMonth(birth.getMonth() + months)
+  }
+
+  const dayMs = 24 * 60 * 60 * 1000
+  const days = Math.max(0, Math.floor((new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate()).getTime()) / dayMs))
+
+  return `${months}个月${days}天`
+}
+
+function recordsByType (records: BabyRecord[], type: RecordType) {
+  const today = todayValue()
+  return records.filter(record => record.type === type && record.date === today)
+}
+
+function sumMl (records: BabyRecord[]) {
+  return records.reduce((total, record) => {
+    const metaMl = Number(record.meta?.amountMl || record.meta?.totalMl || 0)
+    if (metaMl > 0) return total + metaMl
+    const matches = record.detail.matchAll(/(\d+(?:\.\d+)?)\s*mL/g)
+    return total + Array.from(matches).reduce((sum, match) => sum + Number(match[1]), 0)
+  }, 0)
+}
+
+function sumFoodGram (records: BabyRecord[]) {
+  return records.reduce((total, record) => {
+    if (record.meta?.unit === '克 (g)' || record.meta?.unit === 'g') {
+      return total + Number(record.meta.amount || 0)
+    }
+    const match = record.detail.match(/(\d+(?:\.\d+)?)\s*(?:克|g)/)
+    return total + (match ? Number(match[1]) : 0)
+  }, 0)
+}
+
+function minutesBetween (start: string, end: string) {
+  const [startHour, startMinute] = start.split(':').map(Number)
+  const [endHour, endMinute] = end.split(':').map(Number)
+  const startTotal = startHour * 60 + startMinute
+  let endTotal = endHour * 60 + endMinute
+  if (endTotal < startTotal) endTotal += 24 * 60
+  return Math.max(0, endTotal - startTotal)
+}
+
+function sumSleepMinutes (records: BabyRecord[]) {
+  return records.reduce((total, record) => {
+    const startTime = String(record.meta?.sleepStartTime || '')
+    const endTime = String(record.meta?.sleepEndTime || '')
+    if (startTime && endTime) return total + minutesBetween(startTime, endTime)
+    const match = record.detail.match(/(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})/)
+    return total + (match ? minutesBetween(match[1], match[2]) : 0)
+  }, 0)
+}
+
+function formatMinutes (minutes: number) {
+  const hours = Math.floor(minutes / 60)
+  const remainMinutes = minutes % 60
+  return `${hours}小时${remainMinutes}分钟`
+}
+
+function diaperBreakdown (records: BabyRecord[]) {
+  return records.reduce(
+    (summary, record) => {
+      const status = record.meta?.diaperStatus
+      if (status === 'both' || record.detail.includes('小便+大便')) {
+        summary.mixed += 1
+      } else if (status === 'pee' || record.detail.includes('小便')) {
+        summary.pee += 1
+      } else if (status === 'stool' || record.detail.includes('大便')) {
+        summary.stool += 1
+      }
+      return summary
+    },
+    { pee: 0, stool: 0, mixed: 0 }
+  )
+}
+
+function safeJsonParse (value: string) {
+  try {
+    return JSON.parse(value)
+  } catch {
+    return null
+  }
+}
+
+function isRecordType (type: unknown): type is RecordType {
+  return defaultQuickActionOrder.includes(type as RecordType)
+}
+
+function normalizeImportedRecords (value: unknown): BabyRecord[] {
+  if (!Array.isArray(value)) return []
+
+  return value.reduce<BabyRecord[]>((result, record) => {
+    const item = record as Partial<BabyRecord>
+    if (!isRecordType(item.type) || !item.title || !item.detail || !item.date || !item.time) return result
+    result.push({
+      id: item.id || createId('record'),
+      type: item.type,
+      icon: item.icon || actionTemplates.find(template => template.recordType === item.type)?.icon || '•',
+      title: item.title,
+      detail: item.detail,
+      date: item.date,
+      time: item.time,
+      meta: item.meta,
+      note: item.note,
+      familyId: item.familyId,
+      authorName: item.authorName,
+      authorRole: item.authorRole,
+      createdAt: Number(item.createdAt) || Date.now(),
+      updatedAt: item.updatedAt ? Number(item.updatedAt) : undefined
+    })
+    return result
+  }, [])
+}
+
+function normalizeImportedBaby (value: unknown): BabyInfo {
+  const item = value as Partial<BabyInfo> | undefined
+  return {
+    ...createDefaultBaby(),
+    ...(item || {}),
+    name: item?.name || '',
+    gender: item?.gender === '男' || item?.gender === '女' ? item.gender : '',
+    deliveryType: item?.deliveryType === '顺产' || item?.deliveryType === '剖腹产' ? item.deliveryType : '',
+    caregiverRole: item?.caregiverRole || ''
+  }
+}
+
+function normalizeImportedFamily (value: unknown, babyName: string): FamilyInfo {
+  const item = value as Partial<FamilyInfo> | undefined
+  const fallback = createDefaultFamily(babyName)
+  const members = Array.isArray(item?.members) && item.members.length > 0 ? item.members : fallback.members
+  return {
+    id: item?.id || fallback.id,
+    babyName: item?.babyName || babyName,
+    createdAt: Number(item?.createdAt) || fallback.createdAt,
+    cloudReady: false,
+    members: members.map(member => ({
+      id: member.id || createId('member'),
+      name: member.name || '我',
+      role: member.role || '记录人',
+      joinedAt: Number(member.joinedAt) || Date.now(),
+      isOwner: Boolean(member.isOwner)
+    }))
+  }
+}
+
+export default function Index () {
+  const [baby, setBaby] = useState<BabyInfo>(createDefaultBaby())
+  const [draft, setDraft] = useState<BabyInfo>(baby)
+  const [family, setFamily] = useState<FamilyInfo>(() => createDefaultFamily(baby.name))
+  const [familyCloudReady, setFamilyCloudReady] = useState(false)
+  const [invitedRoleIndex, setInvitedRoleIndex] = useState(0)
+  const [inviteToken, setInviteToken] = useState('')
+  const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(() => createDefaultReminderSettings())
+  const [reminderDraft, setReminderDraft] = useState<ReminderSettings>(() => createDefaultReminderSettings())
+  const [showEditor, setShowEditor] = useState(false)
+  const [useCustomCaregiverRole, setUseCustomCaregiverRole] = useState(false)
+  const [showSettings, setShowSettings] = useState(false)
+  const [showFamilyPanel, setShowFamilyPanel] = useState(false)
+  const [showReminderPanel, setShowReminderPanel] = useState(false)
+  const [showDataPanel, setShowDataPanel] = useState(false)
+  const [showAllRecords, setShowAllRecords] = useState(false)
+  const [records, setRecords] = useState<BabyRecord[]>([])
+  const [quickExpanded, setQuickExpanded] = useState(false)
+  const [quickActionOrder, setQuickActionOrder] = useState<RecordType[]>(defaultQuickActionOrder)
+  const [draggingQuickType, setDraggingQuickType] = useState<RecordType | null>(null)
+  const [statsExpanded, setStatsExpanded] = useState(false)
+  const [selectedRecordType, setSelectedRecordType] = useState<RecordType | null>(null)
+  const [touchStartY, setTouchStartY] = useState(0)
+  const quickGridRectRef = useRef<QuickGridRect | null>(null)
+  const quickActionOrderRef = useRef<RecordType[]>(defaultQuickActionOrder)
+  const quickDraggingRef = useRef(false)
+  const suppressNextQuickClickRef = useRef(false)
+  const familySyncVersionRef = useRef(0)
+
+  const saveFamily = (next: FamilyInfo) => {
+    setFamily(next)
+    cacheFamily(next)
+  }
+
+  const syncFamilyToCloud = (targetFamily: FamilyInfo, babyName: string) => {
+    const syncVersion = familySyncVersionRef.current + 1
+    familySyncVersionRef.current = syncVersion
+    setFamilyCloudReady(false)
+
+    void ensureCloudFamily(targetFamily, babyName).then(cloudFamily => {
+      if (familySyncVersionRef.current !== syncVersion) return
+      if (!cloudFamily) return
+      saveFamily(cloudFamily)
+      setFamilyCloudReady(true)
+    })
+  }
+
+  const ensureFamily = (babyName = baby.name) => {
+    const saved = Taro.getStorageSync<FamilyInfo>(familyStorageKey)
+    if (saved?.id && Array.isArray(saved.members)) {
+      const normalized = {
+        ...saved,
+        babyName: saved.babyName || babyName,
+        cloudReady: false,
+        members: saved.members.length > 0 ? saved.members : createDefaultFamily(babyName).members
+      }
+      setFamily(normalized)
+      cacheFamily(normalized)
+      syncFamilyToCloud(normalized, babyName)
+      return normalized
+    }
+
+    const next = createDefaultFamily(babyName)
+    setFamily(next)
+    cacheFamily(next)
+    syncFamilyToCloud(next, babyName)
+    return next
+  }
+
+  const buildInvitePath = (targetFamily = family) => {
+    const role = familyRoles[invitedRoleIndex] || familyRoles[0]
+    const params = [
+      `inviteFamilyId=${encodeURIComponent(targetFamily.id)}`,
+      `babyName=${encodeURIComponent(baby.name)}`,
+      `role=${encodeURIComponent(role)}`
+    ]
+    if (inviteToken) params.push(`inviteToken=${encodeURIComponent(inviteToken)}`)
+    return `/pages/index/index?${params.join('&')}`
+  }
+
+  const acceptFamilyInvite = async (options: Record<string, string | undefined>) => {
+    const token = decodeQueryValue(options.inviteToken)
+    const inviteFamilyId = decodeQueryValue(options.inviteFamilyId)
+    if (!inviteFamilyId && !token) return
+
+    const invitedBabyName = decodeQueryValue(options.babyName)
+    const invitedRole = decodeQueryValue(options.role) || '家人'
+    const localBaby = Taro.getStorageSync<Partial<BabyInfo>>(babyStorageKey)
+    familySyncVersionRef.current += 1
+    setFamilyCloudReady(false)
+
+    const joinedFamily = await joinFamilyByInvite(token, inviteFamilyId, invitedRole, invitedBabyName)
+    if (!joinedFamily) {
+      Taro.showModal({
+        title: '加入家庭失败',
+        content: '暂时无法确认你的家庭访问权限，请稍后重新打开邀请链接。',
+        showCancel: false,
+        confirmColor: '#f75b9c'
+      })
+      return
+    }
+
+    const nextFamily = joinedFamily
+    saveFamily(nextFamily)
+    setFamilyCloudReady(true)
+
+    if (!localBaby?.name) {
+      const nextBaby = {
+        ...createDefaultBaby(),
+        name: invitedBabyName
+      }
+      setBaby(nextBaby)
+      setDraft(nextBaby)
+      Taro.setStorageSync(babyStorageKey, nextBaby)
+    }
+
+    setShowFamilyPanel(true)
+    Taro.showModal({
+      title: '已加入家庭记录',
+      content: `你已加入${nextFamily.babyName || invitedBabyName || '宝宝'}的记录家庭，可以和家人一起记录宝宝日常。`,
+      showCancel: false,
+      confirmColor: '#f75b9c'
+    })
+  }
+
+  useShareAppMessage(() => ({
+    title: `邀请你一起记录${baby.name || '宝宝'}的成长`,
+    path: buildInvitePath(ensureFamily(baby.name))
+  }))
+
+  useLoad((options) => {
+    const hasFamilyInvite = Boolean((options as Record<string, string | undefined>).inviteFamilyId || (options as Record<string, string | undefined>).inviteToken)
+    const shouldEditBaby = Boolean((options as Record<string, string | undefined>).editBaby)
+    const saved = Taro.getStorageSync<Partial<BabyInfo>>(babyStorageKey)
+    const hasSavedBaby = Boolean(saved && Object.values(saved).some(Boolean))
+    if (hasSavedBaby) {
+      const normalized: BabyInfo = {
+        ...saved,
+        name: saved.name || '',
+        gender: saved.gender || '',
+        birthday: saved.birthday || '',
+        birthTime: saved.birthTime || '',
+        birthWeight: saved.birthWeight && Number(saved.birthWeight) < 20
+          ? String(Math.round(Number(saved.birthWeight) * 1000))
+          : saved.birthWeight || '',
+        birthLength: saved.birthLength || '',
+        gestationalWeeks: saved.gestationalWeeks || '',
+        gestationalDays: saved.gestationalDays || '',
+        deliveryType: saved.deliveryType || '',
+        caregiverRole: saved.caregiverRole || ''
+      }
+      setBaby(normalized)
+      setDraft(normalized)
+      if ((!isBabyInfoComplete(normalized) || shouldEditBaby) && !hasFamilyInvite) setShowEditor(true)
+    } else if (!hasFamilyInvite || shouldEditBaby) {
+      setShowEditor(true)
+    }
+    if (!hasFamilyInvite) ensureFamily(saved?.name || baby.name)
+    const savedReminder = normalizeReminderSettings(Taro.getStorageSync<Partial<ReminderSettings>>(reminderStorageKey))
+    setReminderSettings(savedReminder)
+    setReminderDraft(savedReminder)
+    const savedQuickActionOrder = normalizeQuickActionOrder(Taro.getStorageSync<RecordType[]>(quickActionOrderStorageKey))
+    quickActionOrderRef.current = savedQuickActionOrder
+    setQuickActionOrder(savedQuickActionOrder)
+    void acceptFamilyInvite(options as Record<string, string | undefined>)
+  })
+
+  useEffect(() => {
+    if (!family.id || !familyCloudReady) return undefined
+
+    void fetchRecordsFromCloud(family.id).then(setRecords)
+    const watcher = watchFamilyRecords(family.id, setRecords)
+    return () => {
+      void watcher?.close()
+    }
+  }, [family.id, familyCloudReady])
+
+  useDidShow(() => {
+    const nextRecords = getRecords()
+    const savedReminder = normalizeReminderSettings(Taro.getStorageSync<Partial<ReminderSettings>>(reminderStorageKey))
+    setRecords(nextRecords)
+    setReminderSettings(savedReminder)
+    setReminderDraft(savedReminder)
+  })
+
+  const openBabyEditor = () => {
+    setDraft(baby)
+    setUseCustomCaregiverRole(Boolean(baby.caregiverRole && !caregiverRoles.includes(baby.caregiverRole)))
+    setShowEditor(true)
+  }
+
+  const saveBaby = () => {
+    const next = {
+      ...draft,
+      name: draft.name.trim(),
+      caregiverRole: draft.caregiverRole.trim()
+    }
+    if (!isBabyInfoComplete(next)) {
+      Taro.showToast({ title: '请填写完整宝宝信息', icon: 'none' })
+      return
+    }
+    setBaby(next)
+    setDraft(next)
+    Taro.setStorageSync(babyStorageKey, next)
+    const nextFamily = {
+      ...family,
+      babyName: next.name,
+      members: family.members.map((member, index) => member.isOwner || index === 0 ? { ...member, role: next.caregiverRole } : member)
+    }
+    saveFamily(nextFamily)
+    void updateCloudFamilyBaby(nextFamily.id, next.name).then(cloudFamily => {
+      if (cloudFamily) saveFamily(cloudFamily)
+    })
+    void updateCloudFamilyMemberRole(nextFamily.id, next.caregiverRole).then(cloudFamily => {
+      if (cloudFamily) saveFamily(cloudFamily)
+    })
+    setShowEditor(false)
+    Taro.showToast({ title: '宝宝信息已保存', icon: 'success' })
+  }
+
+  const clearCache = () => {
+    Taro.showModal({
+      title: '清除所有数据',
+      content: '将清除宝宝信息和所有本地记录，是否继续？',
+      confirmColor: '#f75b9c',
+      success: result => {
+        if (!result.confirm) return
+        Taro.clearStorageSync()
+        const nextBaby = createDefaultBaby()
+        setBaby(nextBaby)
+        setDraft(nextBaby)
+        setRecords([])
+        setSelectedRecordType(null)
+        setShowSettings(false)
+        setShowEditor(true)
+        setShowReminderPanel(false)
+        setShowDataPanel(false)
+        quickActionOrderRef.current = defaultQuickActionOrder
+        setQuickActionOrder(defaultQuickActionOrder)
+        const nextReminder = createDefaultReminderSettings()
+        setReminderSettings(nextReminder)
+        setReminderDraft(nextReminder)
+        const nextFamily = createDefaultFamily(nextBaby.name)
+        setFamilyCloudReady(false)
+        saveFamily(nextFamily)
+        Taro.showToast({ title: '已清除', icon: 'success' })
+      }
+    })
+  }
+
+  const refreshInviteToken = async (targetFamily = family, role = familyRoles[invitedRoleIndex] || familyRoles[0]) => {
+    const syncVersion = familySyncVersionRef.current + 1
+    familySyncVersionRef.current = syncVersion
+    setFamilyCloudReady(false)
+
+    const cloudFamily = await ensureCloudFamily(targetFamily, baby.name)
+    if (familySyncVersionRef.current !== syncVersion) return ''
+    if (!cloudFamily) {
+      setInviteToken('')
+      Taro.showToast({ title: '云端家庭未就绪', icon: 'none' })
+      return ''
+    }
+
+    saveFamily(cloudFamily)
+    setFamilyCloudReady(true)
+    const token = await createFamilyInvite(cloudFamily.id, role)
+    setInviteToken(token)
+    return token
+  }
+
+  const openFamilyPanel = () => {
+    const nextFamily = ensureFamily(baby.name)
+    setShowSettings(false)
+    setShowFamilyPanel(true)
+    void refreshInviteToken(nextFamily)
+  }
+
+  const changeInvitedRole = (index: number) => {
+    setInvitedRoleIndex(index)
+    void refreshInviteToken(family, familyRoles[index] || familyRoles[0])
+  }
+
+  const openReminderPanel = () => {
+    setReminderDraft(reminderSettings)
+    setShowSettings(false)
+    setShowReminderPanel(true)
+  }
+
+  const openDataPanel = () => {
+    setShowSettings(false)
+    setShowDataPanel(true)
+  }
+
+  const buildDataPackage = (): BabyDataPackage => ({
+    app: 'BabyRecord',
+    version: 1,
+    exportedAt: Date.now(),
+    baby,
+    family: ensureFamily(baby.name),
+    reminderSettings,
+    quickActionOrder,
+    records: getRecords()
+  })
+
+  const writeShareFile = async (fileName: string, content: string) => {
+    const filePath = `${Taro.env.USER_DATA_PATH}/${fileName}`
+    Taro.getFileSystemManager().writeFileSync(filePath, content, 'utf8')
+    await Taro.shareFileMessage({ filePath, fileName })
+  }
+
+  const exportBackup = async () => {
+    const data = JSON.stringify(buildDataPackage(), null, 2)
+    const date = todayValue().replace(/-/g, '')
+    try {
+      await Taro.setClipboardData({ data })
+      await writeShareFile(`baby-record-backup-${date}.json`, data)
+    } catch {
+      Taro.showModal({
+        title: '已复制备份数据',
+        content: '文件分享未完成，完整备份内容已复制到剪贴板，可粘贴保存为 .json 文件。',
+        showCancel: false,
+        confirmColor: '#f75b9c'
+      })
+    }
+  }
+
+  const buildDoctorSummary = () => {
+    const data = buildDataPackage()
+    const lines = [
+      `${data.baby.name || '宝宝'}记录摘要`,
+      `导出时间：${new Date(data.exportedAt).toLocaleString()}`,
+      `出生：${data.baby.birthday || '未填写'} ${data.baby.birthTime || ''}`,
+      `性别：${data.baby.gender || '未填写'}`,
+      `出生体重：${data.baby.birthWeight || '未填写'}g`,
+      `出生身长：${data.baby.birthLength || '未填写'}cm`,
+      `孕周：${data.baby.gestationalWeeks || '未填写'}+${data.baby.gestationalDays || ''}`,
+      `分娩方式：${data.baby.deliveryType || '未填写'}`,
+      '',
+      `记录总数：${data.records.length}`,
+      ''
+    ]
+
+    data.records.forEach(record => {
+      lines.push(`${record.date} ${record.time}｜${record.title}｜${record.detail}${record.note ? `｜备注：${record.note}` : ''}`)
+    })
+    return lines.join('\n')
+  }
+
+  const exportDoctorSummary = async () => {
+    const summary = buildDoctorSummary()
+    const date = todayValue().replace(/-/g, '')
+    try {
+      await Taro.setClipboardData({ data: summary })
+      await writeShareFile(`baby-record-summary-${date}.txt`, summary)
+    } catch {
+      Taro.showModal({
+        title: '已复制记录摘要',
+        content: '文件分享未完成，给医生查看的记录摘要已复制到剪贴板。',
+        showCancel: false,
+        confirmColor: '#f75b9c'
+      })
+    }
+  }
+
+  const applyImportedData = (content: string) => {
+    const parsed = safeJsonParse(content) as Partial<BabyDataPackage> | null
+    if (!parsed || parsed.app !== 'BabyRecord' || !Array.isArray(parsed.records)) {
+      Taro.showToast({ title: '导入文件格式不正确', icon: 'none' })
+      return
+    }
+
+    const nextBaby = normalizeImportedBaby(parsed.baby)
+    const nextFamily = normalizeImportedFamily(parsed.family, nextBaby.name)
+    const nextReminder = normalizeReminderSettings(parsed.reminderSettings)
+    const nextQuickOrder = normalizeQuickActionOrder(parsed.quickActionOrder)
+    const nextRecords = normalizeImportedRecords(parsed.records)
+
+    Taro.showModal({
+      title: '导入数据',
+      content: `将覆盖当前本地数据并导入 ${nextRecords.length} 条记录，是否继续？`,
+      confirmColor: '#f75b9c',
+      success: result => {
+        if (!result.confirm) return
+        Taro.setStorageSync(babyStorageKey, nextBaby)
+        Taro.setStorageSync(familyStorageKey, nextFamily)
+        Taro.setStorageSync(reminderStorageKey, nextReminder)
+        Taro.setStorageSync(quickActionOrderStorageKey, nextQuickOrder)
+        Taro.setStorageSync(recordsStorageKey, nextRecords)
+        setBaby(nextBaby)
+        setDraft(nextBaby)
+        setFamily(nextFamily)
+        setFamilyCloudReady(false)
+        setReminderSettings(nextReminder)
+        setReminderDraft(nextReminder)
+        quickActionOrderRef.current = nextQuickOrder
+        setQuickActionOrder(nextQuickOrder)
+        setRecords(getRecords())
+        setSelectedRecordType(null)
+        setShowDataPanel(false)
+        Taro.showToast({ title: '导入成功', icon: 'success' })
+      }
+    })
+  }
+
+  const importFromFile = async () => {
+    try {
+      const result = await Taro.chooseMessageFile({
+        count: 1,
+        type: 'file',
+        extension: ['json']
+      })
+      const file = result.tempFiles[0]
+      if (!file?.path) return
+      const content = Taro.getFileSystemManager().readFileSync(file.path, 'utf8')
+      applyImportedData(String(content))
+    } catch {
+      Taro.showToast({ title: '未选择导入文件', icon: 'none' })
+    }
+  }
+
+  const importFromClipboard = async () => {
+    try {
+      const result = await Taro.getClipboardData()
+      applyImportedData(result.data)
+    } catch {
+      Taro.showToast({ title: '读取剪贴板失败', icon: 'none' })
+    }
+  }
+
+  const toggleReminderItem = (type: RecordType) => {
+    setReminderDraft({
+      ...reminderDraft,
+      items: {
+        ...reminderDraft.items,
+        [type]: !reminderDraft.items[type]
+      }
+    })
+  }
+
+  const saveReminder = async () => {
+    const activeTypes = reminderRecordTypes.filter(type => reminderDraft.items[type])
+    if (reminderDraft.enabled && activeTypes.length === 0) {
+      Taro.showToast({ title: '请选择提醒项目', icon: 'none' })
+      return
+    }
+
+    const subscribeAccepted = reminderDraft.enabled
+      ? await requestFeedingReminderSubscription()
+      : false
+    if (reminderDraft.enabled && !subscribeAccepted) return
+
+    const next = normalizeReminderSettings({
+      ...reminderDraft,
+      subscribeAccepted
+    })
+    setReminderSettings(next)
+    setReminderDraft(next)
+    Taro.setStorageSync(reminderStorageKey, next)
+    setShowReminderPanel(false)
+    Taro.showToast({ title: next.enabled ? '订阅提醒已开启' : '提醒已关闭', icon: 'success' })
+  }
+
+  const copyFamilyCode = () => {
+    Taro.setClipboardData({
+      data: family.id,
+      success: () => Taro.showToast({ title: '家庭号已复制', icon: 'success' })
+    })
+  }
+
+  const toggleRecordFilter = (type: RecordType) => {
+    setSelectedRecordType(selectedRecordType === type ? null : type)
+    setShowAllRecords(false)
+  }
+
+  const persistQuickActionOrder = (next: RecordType[]) => {
+    quickActionOrderRef.current = next
+    setQuickActionOrder(next)
+    Taro.setStorageSync(quickActionOrderStorageKey, next)
+  }
+
+  const getTouchPoint = (event: unknown) => {
+    return ((event as { changedTouches?: Array<{ clientX: number; clientY: number }> }).changedTouches || [])[0]
+  }
+
+  const measureQuickGrid = () => {
+    Taro.createSelectorQuery()
+      .select('.quick-grid')
+      .boundingClientRect(rect => {
+        const box = rect as QuickGridRect | null
+        if (box?.width && box?.height) quickGridRectRef.current = box
+      })
+      .exec()
+  }
+
+  const startQuickDrag = (type: RecordType) => {
+    if (!quickExpanded) return
+
+    quickDraggingRef.current = true
+    suppressNextQuickClickRef.current = true
+    setDraggingQuickType(type)
+    measureQuickGrid()
+    Taro.vibrateShort({ type: 'light' })
+  }
+
+  const finishQuickDrag = () => {
+    if (!quickDraggingRef.current) return
+
+    quickDraggingRef.current = false
+    quickGridRectRef.current = null
+    setDraggingQuickType(null)
+  }
+
+  const dragQuickAction = (event: unknown) => {
+    if (!quickExpanded || !draggingQuickType || !quickDraggingRef.current) return
+
+    const point = getTouchPoint(event)
+    const box = quickGridRectRef.current
+    if (!point || !box) return
+
+    const column = Math.max(0, Math.min(2, Math.floor(((point.clientX - box.left) / box.width) * 3)))
+    const row = Math.max(0, Math.min(1, Math.floor(((point.clientY - box.top) / box.height) * 2)))
+    const currentOrder = quickActionOrderRef.current
+    const targetType = currentOrder[Math.min(currentOrder.length - 1, row * 3 + column)]
+    if (!targetType || targetType === draggingQuickType) return
+
+    const next = moveQuickAction(currentOrder, draggingQuickType, targetType)
+    persistQuickActionOrder(next)
+  }
+
+  const openQuickAction = (item: QuickAction) => {
+    if (suppressNextQuickClickRef.current) {
+      suppressNextQuickClickRef.current = false
+      return
+    }
+    openPage(item.path)
+  }
+
+  const openRecordDetail = (record: BabyRecord) => {
+    openPage(routeForRecordEdit(record))
+  }
+
+  const lastByType = (type: RecordType) => records.find(record => record.type === type)
+  const actions = quickActionOrder
+    .map(type => actionTemplates.find(item => item.recordType === type))
+    .filter((item): item is QuickAction => Boolean(item))
+    .map(item => ({
+      ...item,
+      desc: relativeRecordLabel(lastByType(item.recordType))
+    }))
+  const feedCount = countToday(records, 'feed')
+  const diaperCount = countToday(records, 'diaper')
+  const sleepCount = countToday(records, 'sleep')
+  const pumpCount = countToday(records, 'pump')
+  const foodCount = countToday(records, 'food')
+  const temperatureCount = countToday(records, 'temperature')
+  const todayFeedRecords = recordsByType(records, 'feed')
+  const todayDiaperRecords = recordsByType(records, 'diaper')
+  const todayPumpRecords = recordsByType(records, 'pump')
+  const todayFoodRecords = recordsByType(records, 'food')
+  const todaySleepRecords = recordsByType(records, 'sleep')
+  const latestTemperature = lastByType('temperature')?.detail.match(/\d+(?:\.\d+)?°C/)?.[0] || '--'
+  const diaperSummary = diaperBreakdown(todayDiaperRecords)
+  const todayRecords = records.filter(record => record.date === todayValue())
+  const visibleRecords = selectedRecordType
+    ? todayRecords.filter(record => record.type === selectedRecordType)
+    : todayRecords
+  const displayedRecords = showAllRecords ? visibleRecords : visibleRecords.slice(0, 5)
+  const selectedRecordLabel = selectedRecordType ? recordTypeLabels[selectedRecordType] : ''
+  const recordListTitle = selectedRecordType ? `今日${selectedRecordLabel}记录` : '今日记录'
+  const babyDisplayName = baby.name || '宝宝信息未填写'
+
+  return (
+    <View className='home-page'>
+      <View className='home-top'>
+        <View className='home-top-inner'>
+          <View className='baby' onClick={openBabyEditor}>
+            <Image className='baby-avatar' src={appIcons.baby} mode='aspectFill' />
+            <View>
+              <Text className='baby-name'>{babyDisplayName}</Text>
+              <Text className='baby-age'>{calcAge(baby.birthday, baby.birthTime)}</Text>
+            </View>
+          </View>
+          <View className='settings-button' onClick={() => setShowSettings(true)}>
+            <Image className='settings-button-icon' src={appIcons.settings} mode='aspectFill' />
+          </View>
+        </View>
+      </View>
+
+      <View className='home-main'>
+        <View className='activity-head'>
+          <Text className='activity-title'>今日活动</Text>
+          <View className='head-actions'>
+            <View className='outline-btn' onClick={() => openPage('/pages/report/index')}>
+              <Image className='outline-icon' src={appIcons.report} mode='aspectFit' />
+              <Text>统计报表</Text>
+            </View>
+          </View>
+        </View>
+
+        <View className='stats'>
+          <View
+            className={`stat-card ${selectedRecordType === 'feed' ? 'stat-card--active' : ''}`}
+            onClick={() => toggleRecordFilter('feed')}
+          >
+            <Text className='stat-title'>喂奶统计</Text>
+            <Text className='stat-num stat-num--feed'>{feedCount}<Text className='stat-unit'>次</Text></Text>
+            <Text className='stat-extra'>{sumMl(todayFeedRecords)}mL</Text>
+          </View>
+          <View
+            className={`stat-card ${selectedRecordType === 'diaper' ? 'stat-card--active' : ''}`}
+            onClick={() => toggleRecordFilter('diaper')}
+          >
+            <Text className='stat-title'>尿布统计</Text>
+            <Text className='stat-num stat-num--diaper'>{diaperCount}<Text className='stat-unit'>次</Text></Text>
+            <Text className='stat-extra'>小便{diaperSummary.pee}次·大便{diaperSummary.stool}次·混合{diaperSummary.mixed}次</Text>
+          </View>
+          <View
+            className={`stat-card ${selectedRecordType === 'sleep' ? 'stat-card--active' : ''}`}
+            onClick={() => toggleRecordFilter('sleep')}
+          >
+            <Text className='stat-title'>睡眠统计</Text>
+            <Text className='stat-num stat-num--sleep'>{sleepCount}<Text className='stat-unit'>次</Text></Text>
+            <Text className='stat-extra'>{formatMinutes(sumSleepMinutes(todaySleepRecords))}</Text>
+          </View>
+          {statsExpanded ? (
+            <>
+              <View
+                className={`stat-card ${selectedRecordType === 'pump' ? 'stat-card--active' : ''}`}
+                onClick={() => toggleRecordFilter('pump')}
+              >
+                <Text className='stat-title'>吸奶统计</Text>
+                <Text className='stat-num stat-num--pump'>{pumpCount}<Text className='stat-unit'>次</Text></Text>
+                <Text className='stat-extra'>{sumMl(todayPumpRecords)}mL</Text>
+              </View>
+              <View
+                className={`stat-card ${selectedRecordType === 'food' ? 'stat-card--active' : ''}`}
+                onClick={() => toggleRecordFilter('food')}
+              >
+                <Text className='stat-title'>辅食统计</Text>
+                <Text className='stat-num stat-num--food'>{foodCount}<Text className='stat-unit'>次</Text></Text>
+                <Text className='stat-extra'>{sumFoodGram(todayFoodRecords)}g</Text>
+              </View>
+              <View
+                className={`stat-card ${selectedRecordType === 'temperature' ? 'stat-card--active' : ''}`}
+                onClick={() => toggleRecordFilter('temperature')}
+              >
+                <Text className='stat-title'>体温统计</Text>
+                <Text className='stat-num stat-num--temperature'>{temperatureCount}<Text className='stat-unit'>次</Text></Text>
+                <Text className='stat-extra'>{latestTemperature}</Text>
+              </View>
+            </>
+          ) : null}
+          <View className='stats-more' onClick={() => setStatsExpanded(!statsExpanded)}>
+            {statsExpanded ? '收起' : '展开更多'}
+          </View>
+        </View>
+
+        <View className='timeline-day'>
+          <Text className='dot' />
+          <Text>{recordListTitle}</Text>
+          {selectedRecordType ? (
+            <Text className='filter-clear' onClick={() => setSelectedRecordType(null)}>全部</Text>
+          ) : null}
+        </View>
+
+        {visibleRecords.length > 0 ? (
+          displayedRecords.map(record => (
+            <View className='history-card' key={record.id} onClick={() => openRecordDetail(record)}>
+              <Image className='history-icon' src={iconForRecordType(record.type)} mode='aspectFit' />
+              <View className='history-main'>
+                <Text className='history-title'>{record.title} · {record.detail}</Text>
+                {record.authorRole ? <Text className='history-author'>由{record.authorRole}记录</Text> : null}
+                {record.note ? <Text className='history-note'>{record.note}</Text> : null}
+              </View>
+              <Text className='history-time'>{record.time}</Text>
+            </View>
+          ))
+        ) : (
+          <View className='empty-card'>
+            <Text className='empty-title'>{selectedRecordType ? `今天还没有${selectedRecordLabel}记录` : '今天还没有记录'}</Text>
+            <Text className='empty-desc'>{selectedRecordType ? '可以切换统计卡片查看其他记录' : '从下方选择一个项目开始记录'}</Text>
+          </View>
+        )}
+
+        <Text
+          className='all-records'
+          onClick={() => visibleRecords.length > 5 && setShowAllRecords(!showAllRecords)}
+        >
+          {visibleRecords.length > 0
+            ? visibleRecords.length > 5
+              ? showAllRecords ? '收起今日记录' : `查看全部${visibleRecords.length}条今日记录`
+              : '已显示全部今日记录'
+            : '记录会显示在这里'}
+        </Text>
+      </View>
+
+      <View
+        className={`quick-panel ${quickExpanded ? 'quick-panel--expanded' : 'quick-panel--collapsed'}`}
+        catchMove
+        onTouchStart={(event) => setTouchStartY(((event as unknown as { changedTouches: Array<{ clientY: number }> }).changedTouches[0]?.clientY) || 0)}
+        onTouchEnd={(event) => {
+          if (quickDraggingRef.current) {
+            finishQuickDrag()
+            return
+          }
+
+          const endY = ((event as unknown as { changedTouches: Array<{ clientY: number }> }).changedTouches[0]?.clientY) || 0
+          if (touchStartY - endY > 30) setQuickExpanded(true)
+          if (endY - touchStartY > 30) setQuickExpanded(false)
+        }}
+        onTouchCancel={finishQuickDrag}
+      >
+        <View className='panel-handle' onClick={() => setQuickExpanded(!quickExpanded)} />
+        <View className='quick-grid' onTouchMove={dragQuickAction}>
+          {actions.map(item => (
+            <View
+              key={item.title}
+              className={`quick-card quick-card--${item.tone} ${draggingQuickType === item.recordType ? 'quick-card--dragging' : ''}`}
+              onLongPress={() => startQuickDrag(item.recordType)}
+              onClick={() => openQuickAction(item)}
+            >
+              <Image className='quick-icon' src={item.icon} mode='aspectFit' />
+              <Text className='quick-title'>{item.title}</Text>
+              <Text className='quick-desc'>{item.desc}</Text>
+            </View>
+          ))}
+        </View>
+      </View>
+
+      {showSettings && (
+        <View className='editor-mask'>
+          <View className='settings-panel'>
+            <Text className='editor-title'>设置</Text>
+            <View className='settings-row' onClick={openFamilyPanel}>
+              <Image className='settings-icon settings-icon--image' src={appIcons.family} mode='aspectFit' />
+              <Text className='settings-text'>邀请家人一起记录</Text>
+              <Text className='settings-chevron'>›</Text>
+            </View>
+	            <View className='settings-row' onClick={openReminderPanel}>
+	              <Text className='settings-icon'>⏰</Text>
+	              <View className='settings-text-wrap'>
+	                <Text className='settings-text'>提醒功能</Text>
+                <Text className='settings-subtext'>{reminderSettings.enabled ? `${reminderSettings.time} 订阅消息提醒` : '未开启'}</Text>
+	              </View>
+	              <Text className='settings-chevron'>›</Text>
+	            </View>
+	            <View className='settings-row' onClick={openDataPanel}>
+	              <Text className='settings-icon'>⇄</Text>
+	              <View className='settings-text-wrap'>
+	                <Text className='settings-text'>数据导入导出</Text>
+	                <Text className='settings-subtext'>换账号迁移，或发给医生查看</Text>
+	              </View>
+	              <Text className='settings-chevron'>›</Text>
+            </View>
+            <Button className='settings-row' openType='contact'>
+              <Image className='settings-icon settings-icon--image' src={appIcons.service} mode='aspectFit' />
+              <Text className='settings-text'>联系客服</Text>
+              <Text className='settings-chevron'>›</Text>
+            </Button>
+            <View className='editor-actions'>
+              <View className='editor-btn editor-btn--danger' onClick={clearCache}>清除所有数据</View>
+              <View className='editor-btn editor-btn--ghost' onClick={() => setShowSettings(false)}>关闭</View>
+            </View>
+          </View>
+        </View>
+	      )}
+	
+	      {showDataPanel && (
+	        <View className='editor-mask'>
+	          <View className='data-panel'>
+	            <Text className='editor-title'>数据导入导出</Text>
+	            <View className='data-hero'>
+	              <View>
+	                <Text className='data-kicker'>当前本地数据</Text>
+	                <Text className='data-title'>{records.length}条记录</Text>
+	              </View>
+	              <Text className='data-badge'>{baby.name || '宝宝'}</Text>
+	            </View>
+	            <Text className='data-tip'>导出备份可在其他账号导入；医生摘要会生成便于阅读的文本记录。</Text>
+	            <View className='data-actions'>
+	              <View className='data-action data-action--primary' onClick={exportBackup}>
+	                <Text className='data-action-title'>导出完整备份</Text>
+	                <Text className='data-action-desc'>JSON 文件，可重新导入</Text>
+	              </View>
+	              <View className='data-action data-action--green' onClick={exportDoctorSummary}>
+	                <Text className='data-action-title'>导出给医生查看</Text>
+	                <Text className='data-action-desc'>TXT 摘要，按时间列出记录</Text>
+	              </View>
+	              <View className='data-action' onClick={importFromFile}>
+	                <Text className='data-action-title'>从文件导入</Text>
+	                <Text className='data-action-desc'>选择之前导出的 JSON 备份</Text>
+	              </View>
+	              <View className='data-action' onClick={importFromClipboard}>
+	                <Text className='data-action-title'>从剪贴板导入</Text>
+	                <Text className='data-action-desc'>粘贴完整备份内容</Text>
+	              </View>
+	            </View>
+	            <View className='editor-actions'>
+	              <View className='editor-btn editor-btn--ghost' onClick={() => setShowDataPanel(false)}>关闭</View>
+	            </View>
+	          </View>
+	        </View>
+	      )}
+	
+	      {showReminderPanel && (
+        <View className='editor-mask'>
+          <View className='reminder-panel'>
+            <Text className='editor-title'>订阅消息提醒</Text>
+            <View className='reminder-hero'>
+              <View>
+                <Text className='reminder-kicker'>微信订阅消息</Text>
+                <Text className='reminder-title'>{reminderDraft.enabled ? `${reminderDraft.time} 开启` : '未开启'}</Text>
+              </View>
+              <Switch
+                checked={reminderDraft.enabled}
+                color='#f75b9c'
+                onChange={(event) => setReminderDraft({ ...reminderDraft, enabled: Boolean(event.detail.value) })}
+              />
+            </View>
+
+            <View className='reminder-row'>
+              <Text className='reminder-label'>提醒时间</Text>
+              <Picker
+                mode='time'
+                value={reminderDraft.time}
+                disabled={!reminderDraft.enabled}
+                onChange={(event) => setReminderDraft({ ...reminderDraft, time: String(event.detail.value) })}
+              >
+                <View className={`reminder-time ${!reminderDraft.enabled ? 'reminder-time--disabled' : ''}`}>
+                  <Text>{reminderDraft.time}</Text>
+                  <Text className='editor-chevron'>›</Text>
+                </View>
+              </Picker>
+            </View>
+
+            <View className='reminder-items'>
+              <Text className='reminder-section-title'>提醒项目</Text>
+              <View className='reminder-item-grid'>
+                {reminderRecordTypes.map(type => (
+                  <View
+                    key={type}
+                    className={`reminder-item ${reminderDraft.items[type] ? 'reminder-item--active' : ''} ${!reminderDraft.enabled ? 'reminder-item--disabled' : ''}`}
+                    onClick={() => reminderDraft.enabled && toggleReminderItem(type)}
+                  >
+                    <Text>{recordTypeLabels[type]}</Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+
+            <Text className='reminder-tip'>开启后会申请微信订阅消息授权。需要在微信公众平台配置提醒模板 ID，并由云端定时任务按提醒时间发送。</Text>
+
+            <View className='editor-actions'>
+              <View className='editor-btn editor-btn--ghost' onClick={() => setShowReminderPanel(false)}>取消</View>
+              <View className='editor-btn' onClick={saveReminder}>保存</View>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {showFamilyPanel && (
+        <View className='editor-mask'>
+          <View className='family-panel'>
+            <Text className='editor-title'>家庭记录</Text>
+            <View className='family-hero'>
+              <View>
+                <Text className='family-kicker'>当前家庭</Text>
+                <Text className='family-title'>{family.babyName || baby.name || '宝宝'}的记录家庭</Text>
+              </View>
+              <Text className='family-count'>{family.members.length}人</Text>
+            </View>
+
+            <View className='invite-box'>
+              <Text className='invite-title'>邀请身份</Text>
+              <Picker
+                mode='selector'
+                range={familyRoles}
+                value={invitedRoleIndex}
+                onChange={(event) => changeInvitedRole(Number(event.detail.value))}
+              >
+                <View className='invite-role'>
+                  <Text>{familyRoles[invitedRoleIndex]}</Text>
+                  <Text className='editor-chevron'>›</Text>
+                </View>
+              </Picker>
+            </View>
+
+            <Button className='share-family-btn' openType='share'>
+              <Text className='share-family-icon'>＋</Text>
+              <Text>发送邀请给家人</Text>
+            </Button>
+
+            <View className='family-code-row' onClick={copyFamilyCode}>
+              <View>
+                <Text className='family-code-label'>家庭号</Text>
+                <Text className='family-code'>{family.id}</Text>
+              </View>
+              <Text className='family-code-copy'>复制</Text>
+            </View>
+
+            <View className='member-list'>
+              <Text className='member-list-title'>家庭成员</Text>
+              {family.members.map(member => (
+                <View className='member-row' key={member.id}>
+                  <Text className='member-avatar'>{member.isOwner ? '我' : member.name.slice(0, 1)}</Text>
+                  <View className='member-main'>
+                    <Text className='member-name'>{member.name}</Text>
+                    <Text className='member-role'>{member.role}</Text>
+                  </View>
+                  <Text className='member-status'>已加入</Text>
+                </View>
+              ))}
+            </View>
+
+            <Text className='family-tip'>通过微信分享打开邀请后，家人会加入同一个家庭记录入口。记录会同步到微信云开发，并在家人设备上实时刷新。</Text>
+
+            <View className='editor-actions'>
+              <View className='editor-btn editor-btn--ghost' onClick={() => setShowFamilyPanel(false)}>关闭</View>
+              <Button className='editor-btn editor-btn--share' openType='share'>邀请</Button>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {showEditor && (
+        <View className='editor-mask'>
+          <View className='baby-editor'>
+            <Text className='editor-title'>宝宝信息</Text>
+            <View className='editor-row'>
+              <Text className='editor-label'><Text className='required-star'>*</Text>宝宝姓名</Text>
+              <Input
+                className='editor-input'
+                value={draft.name}
+                maxlength={12}
+                placeholder='请输入宝宝姓名'
+                placeholderClass='note-placeholder'
+                onInput={(event) => {
+                  setDraft({ ...draft, name: String(event.detail.value) })
+                  return event.detail.value
+                }}
+              />
+            </View>
+            <View className='editor-row'>
+              <Text className='editor-label'><Text className='required-star'>*</Text>性别</Text>
+              <Picker
+                mode='selector'
+                range={genders}
+                value={Math.max(0, genders.indexOf(draft.gender))}
+                onChange={(event) => setDraft({ ...draft, gender: genders[Number(event.detail.value)] })}
+              >
+                <View className={`editor-picker ${!draft.gender ? 'editor-picker--placeholder' : ''}`}>
+                  {draft.gender || '请选择'}<Text className='editor-chevron'>›</Text>
+                </View>
+              </Picker>
+            </View>
+            <View className='editor-row editor-row--relation'>
+              <Text className='editor-label'><Text className='required-star'>*</Text>你是宝宝的</Text>
+              <View className='relation-controls'>
+                <Picker
+                  mode='selector'
+                  range={caregiverRoles}
+                  value={useCustomCaregiverRole ? caregiverRoles.indexOf('其他') : Math.max(0, caregiverRoles.indexOf(draft.caregiverRole))}
+                  onChange={(event) => {
+                    const role = caregiverRoles[Number(event.detail.value)]
+                    setUseCustomCaregiverRole(role === '其他')
+                    setDraft({ ...draft, caregiverRole: role === '其他' ? '' : role })
+                  }}
+                >
+                  <View className={`editor-picker editor-picker--relation ${!draft.caregiverRole && !useCustomCaregiverRole ? 'editor-picker--placeholder' : ''}`}>
+                    {useCustomCaregiverRole ? '其他' : draft.caregiverRole || '请选择'}<Text className='editor-chevron'>›</Text>
+                  </View>
+                </Picker>
+                {useCustomCaregiverRole ? (
+                  <Input
+                    className='editor-input editor-input--relation'
+                    value={draft.caregiverRole}
+                    maxlength={8}
+                    placeholder='如姑姑'
+                    placeholderClass='note-placeholder'
+                    onInput={(event) => {
+                      setDraft({ ...draft, caregiverRole: String(event.detail.value) })
+                      return event.detail.value
+                    }}
+                  />
+                ) : null}
+              </View>
+            </View>
+            <View className='editor-row'>
+              <Text className='editor-label'><Text className='required-star'>*</Text>出生时间</Text>
+              <View className='editor-picker-combo'>
+              <Picker
+                mode='date'
+                value={draft.birthday || todayValue()}
+                end={todayValue()}
+                onChange={(event) => setDraft({ ...draft, birthday: String(event.detail.value) })}
+              >
+                <View className={`editor-picker editor-picker--date ${!draft.birthday ? 'editor-picker--placeholder' : ''}`}>
+                  {draft.birthday || '请选择日期'}
+                </View>
+              </Picker>
+              <Picker
+                mode='time'
+                value={draft.birthTime || currentTimeValue()}
+                onChange={(event) => setDraft({ ...draft, birthTime: String(event.detail.value) })}
+              >
+                <View className={`editor-picker editor-picker--time ${!draft.birthTime ? 'editor-picker--placeholder' : ''}`}>
+                  {draft.birthTime || '请选择时间'}<Text className='editor-chevron'>›</Text>
+                </View>
+              </Picker>
+              </View>
+            </View>
+            <View className='editor-row'>
+              <Text className='editor-label'><Text className='required-star'>*</Text>出生体重</Text>
+              <View className='editor-input-wrap'>
+                <Input
+                  className='editor-input editor-input--short'
+                  type='digit'
+                  value={draft.birthWeight}
+                  placeholder='请输入体重'
+                  placeholderClass='note-placeholder'
+                  onInput={(event) => {
+                    setDraft({ ...draft, birthWeight: String(event.detail.value) })
+                    return event.detail.value
+                  }}
+                />
+                <Text className='editor-unit'>g</Text>
+              </View>
+            </View>
+            <View className='editor-row'>
+              <Text className='editor-label'><Text className='required-star'>*</Text>出生身长</Text>
+              <View className='editor-input-wrap'>
+                <Input
+                  className='editor-input editor-input--short'
+                  type='digit'
+                  value={draft.birthLength}
+                  placeholder='请输入身长'
+                  placeholderClass='note-placeholder'
+                  onInput={(event) => {
+                    setDraft({ ...draft, birthLength: String(event.detail.value) })
+                    return event.detail.value
+                  }}
+                />
+                <Text className='editor-unit'>cm</Text>
+              </View>
+            </View>
+            <View className='editor-row'>
+              <Text className='editor-label'><Text className='required-star'>*</Text>出生孕周</Text>
+              <Picker
+                mode='multiSelector'
+                range={[gestationalWeekOptions, gestationalDayOptions]}
+                value={[
+                  Math.max(0, gestationalWeekOptions.indexOf(draft.gestationalWeeks)),
+                  Math.max(0, gestationalDayOptions.indexOf(draft.gestationalDays))
+                ]}
+                onChange={(event) => {
+                  const [weekIndex, dayIndex] = event.detail.value as number[]
+                  setDraft({
+                    ...draft,
+                    gestationalWeeks: gestationalWeekOptions[weekIndex],
+                    gestationalDays: gestationalDayOptions[dayIndex]
+                  })
+                }}
+              >
+                <View className={`editor-picker ${!(draft.gestationalWeeks && draft.gestationalDays) ? 'editor-picker--placeholder' : ''}`}>
+                  {draft.gestationalWeeks && draft.gestationalDays ? `孕${draft.gestationalWeeks}+${draft.gestationalDays}` : '请选择'}
+                  <Text className='editor-chevron'>›</Text>
+                </View>
+              </Picker>
+            </View>
+            <View className='editor-row'>
+              <Text className='editor-label'><Text className='required-star'>*</Text>分娩方式</Text>
+              <Picker
+                mode='selector'
+                range={deliveryTypes}
+                value={Math.max(0, deliveryTypes.indexOf(draft.deliveryType))}
+                onChange={(event) => setDraft({ ...draft, deliveryType: deliveryTypes[Number(event.detail.value)] })}
+              >
+                <View className={`editor-picker ${!draft.deliveryType ? 'editor-picker--placeholder' : ''}`}>
+                  {draft.deliveryType || '请选择'}<Text className='editor-chevron'>›</Text>
+                </View>
+              </Picker>
+            </View>
+            <View className='editor-actions'>
+              <View className='editor-btn editor-btn--ghost' onClick={() => setShowEditor(false)}>取消</View>
+              <View className='editor-btn' onClick={saveBaby}>保存</View>
+            </View>
+          </View>
+        </View>
+      )}
+    </View>
+  )
+}
