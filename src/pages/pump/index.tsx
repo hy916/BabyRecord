@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { View } from '@tarojs/components'
 import Taro, { useRouter } from '@tarojs/taro'
-import { DateTimeRow, NoteCard, PageShell, TipCard, Card, SelectRow } from '../../components/ui'
+import { DateTimeRow, NoteCard, PageShell, Card, SelectRow } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { DateTimeValue, nowDateTime, saveRecord, updateRecord } from '../../utils/records'
 import './index.scss'
@@ -66,7 +66,6 @@ export default function PumpPage () {
       </Card>
 
       <NoteCard placeholder='记录泵奶情况，如设备使用、身体感受等' initialValue={note} onChange={setNote} />
-      <TipCard icon='🤱' tone='pink'>泵奶小贴士可以分别记录左右两侧的泵奶量，便于了解两侧的泌乳情况。保持轻松愉快的心情，注意清洁卫生。</TipCard>
       <View className='pump-page-space' />
     </PageShell>
   )

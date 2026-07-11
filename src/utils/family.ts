@@ -187,3 +187,35 @@ export async function joinFamilyByCode (familyCode: string, role: string = '家�
     throw error
   }
 }
+
+type QuickActionOrderResponse = {
+  ok?: boolean
+  quickActionOrder: string[]
+}
+
+export async function syncQuickActionOrderToCloud (order: string[]) {
+  if (!initCloud() || order.length === 0) return
+
+  try {
+    await callCloudFunction<QuickActionOrderResponse>('family', {
+      action: 'saveQuickActionOrder',
+      quickActionOrder: order
+    })
+  } catch (error) {
+    console.warn('同步快捷操作顺序到云端失败', error)
+  }
+}
+
+export async function fetchCloudQuickActionOrder () {
+  if (!initCloud()) return null
+
+  try {
+    const response = await callCloudFunction<QuickActionOrderResponse>('family', {
+      action: 'getQuickActionOrder'
+    })
+    return Array.isArray(response.quickActionOrder) ? response.quickActionOrder : null
+  } catch (error) {
+    console.warn('拉取云端快捷操作顺序失败', error)
+    return null
+  }
+}

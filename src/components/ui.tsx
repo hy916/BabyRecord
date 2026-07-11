@@ -92,8 +92,16 @@ export function Tabs ({
   active: string
   onChange: (key: string) => void
 }) {
+  const activeIndex = Math.max(0, items.findIndex(item => item.key === active))
   return (
     <View className='tabs'>
+      <View
+        className='tab-line'
+        style={{
+          width: `${100 / items.length}%`,
+          transform: `translateX(${activeIndex * 100}%)`
+        }}
+      />
       {items.map(item => (
         <View
           key={item.key}
@@ -101,7 +109,6 @@ export function Tabs ({
           onClick={() => onChange(item.key)}
         >
           <Text>{item.label}</Text>
-          {active === item.key && <View className='tab-line' />}
         </View>
       ))}
     </View>
@@ -355,8 +362,16 @@ export function Segment ({
   active: string
   onChange: (key: string) => void
 }) {
+  const activeIndex = Math.max(0, items.findIndex(item => item.key === active))
   return (
     <View className='segment'>
+      <View
+        className='segment-indicator'
+        style={{
+          width: `calc((100% - 14rpx) / ${items.length})`,
+          transform: `translateX(${activeIndex * 100}%)`
+        }}
+      />
       {items.map(item => (
         <View
           key={item.key}

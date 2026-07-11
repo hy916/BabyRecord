@@ -73,7 +73,6 @@ function encodeAlphanumeric (text: string): number[] {
 }
 
 // Version 2 (25x25) with error correction L
-const VERSION = 2
 const MODULE_COUNT = 25
 const EC_CODEWORDS = 7 // error correction codewords for version 2, level L
 const DATA_CODEWORDS = 22 // data codewords for version 2, level L (44 - 7*2)
@@ -171,7 +170,7 @@ export function generateQrMatrix (text: string): number[][] {
 
   // 掩码评估与选择 (使用模式 2)
   applyMask(matrix, 2)
-  applyFormatInfo(matrix, 2)
+  applyFormatInfo(matrix)
 
   // 转为 number[][]
   return matrix.map((row) => row.map((v) => (v === null || v === 0 ? 0 : 1)))
@@ -184,7 +183,7 @@ function placeFinderPattern (matrix: (number | null)[][], row: number, col: numb
       const cc = col + c
       if (rr < 0 || rr >= MODULE_COUNT || cc < 0 || cc >= MODULE_COUNT) continue
       const inFinder = r >= 0 && r <= 6 && c >= 0 && c <= 6
-      const inBorder = (r === -1 || r === 7 || c === -1 || c === 7) && inOuter(r, c, r, c)
+      const inBorder = (r === -1 || r === 7 || c === -1 || c === 7) && inOuter(r, c)
       matrix[rr][cc] = inFinder
         ? finderValue(r, c) ? 1 : 0
         : inBorder ? 0 : null
@@ -192,7 +191,7 @@ function placeFinderPattern (matrix: (number | null)[][], row: number, col: numb
   }
 }
 
-function inOuter (r: number, c: number, ...args: number[]): boolean {
+function inOuter (r: number, c: number): boolean {
   // 简化：整个外围都是分隔符
   return r === 7 || r === -1 || c === 7 || c === -1
 }
@@ -251,7 +250,7 @@ function applyMask (matrix: (number | null)[][], maskPattern: number) {
   }
 }
 
-function applyFormatInfo (matrix: (number | null)[][], maskPattern: number) {
+function applyFormatInfo (matrix: (number | null)[][]) {
   // Error correction level L (01), mask pattern 2 (010)
   const formatBits = [0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 0, 1, 1]
   const positions = [

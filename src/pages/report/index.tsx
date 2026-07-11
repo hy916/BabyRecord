@@ -242,10 +242,21 @@ export default function ReportPage () {
     }
     return record.detail
   }
+  const categoryIndex = Math.max(0, topTabs.findIndex(tab => tab.key === category))
+  const reportRangeIndex = Math.max(0, reportRanges.findIndex(item => item.key === reportRange))
+  const feedMetricIndex = Math.max(0, feedMetrics.findIndex(item => item.key === feedMetric))
+  const sleepMetricIndex = Math.max(0, sleepMetrics.findIndex(item => item.key === sleepMetric))
 
   return (
     <View className='report-page'>
       <View className='report-tabs'>
+        <View
+          className='report-tab-line'
+          style={{
+            width: `${100 / topTabs.length}%`,
+            transform: `translateX(${categoryIndex * 100}%)`
+          }}
+        />
         {topTabs.map(tab => (
           <View
             key={tab.key}
@@ -259,6 +270,13 @@ export default function ReportPage () {
 
       <View className='report-content'>
         <View className='report-range-tabs'>
+          <View
+            className='report-range-indicator'
+            style={{
+              width: `calc((100% - 12rpx) / ${reportRanges.length})`,
+              transform: `translateX(${reportRangeIndex * 100}%)`
+            }}
+          />
           {reportRanges.map(item => (
             <View
               key={item.key}
@@ -272,6 +290,13 @@ export default function ReportPage () {
 
         {category === 'feed' && (
           <View className='metric-tabs metric-tabs--three'>
+            <View
+              className='metric-indicator'
+              style={{
+                width: `calc((100% - 12rpx) / ${feedMetrics.length})`,
+                transform: `translateX(${feedMetricIndex * 100}%)`
+              }}
+            />
             {feedMetrics.map(item => (
               <View
                 key={item.key}
@@ -286,6 +311,13 @@ export default function ReportPage () {
 
         {category === 'sleep' && (
           <View className='metric-tabs metric-tabs--two'>
+            <View
+              className='metric-indicator'
+              style={{
+                width: `calc((100% - 12rpx) / ${sleepMetrics.length})`,
+                transform: `translateX(${sleepMetricIndex * 100}%)`
+              }}
+            />
             {sleepMetrics.map(item => (
               <View
                 key={item.key}

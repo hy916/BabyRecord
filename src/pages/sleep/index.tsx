@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { View } from '@tarojs/components'
 import Taro, { useRouter } from '@tarojs/taro'
-import { DateTimeRow, NoteCard, PageShell, TipCard, Card } from '../../components/ui'
+import { DateTimeRow, NoteCard, PageShell, Card } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { DateTimeValue, nowDateTime, saveRecord, updateRecord } from '../../utils/records'
 import './index.scss'
@@ -76,7 +76,6 @@ export default function SleepPage () {
       </Card>
 
       <NoteCard placeholder='记录宝宝的睡眠情况，比如是否哄睡、夜醒次数等' initialValue={note} onChange={setNote} />
-      <TipCard icon='🌙'>睡眠小贴士记录宝宝的入睡和醒来时间，有助于建立良好的作息规律。睡醒时间可以稍后补充。</TipCard>
       <View className='sleep-page-space' />
     </PageShell>
   )

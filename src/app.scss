@@ -147,6 +147,7 @@ textarea {
 }
 
 .tabs {
+  position: relative;
   height: 91rpx;
   display: flex;
   align-items: stretch;
@@ -156,6 +157,7 @@ textarea {
 
 .tab-item {
   position: relative;
+  z-index: 1;
   flex: 1;
   display: flex;
   align-items: center;
@@ -163,15 +165,26 @@ textarea {
   color: #9a9a9a;
   font-size: 31rpx;
   font-weight: 700;
+  transition: color 0.18s ease, transform 0.18s ease;
 }
 
 .tab-item--active {
   color: #202124;
+  transform: scale(1.02);
 }
 
 .tab-line {
   position: absolute;
   bottom: 7rpx;
+  left: 0;
+  height: 3rpx;
+  transition: transform 0.22s ease;
+  pointer-events: none;
+}
+
+.tab-line::after {
+  content: '';
+  position: absolute;
   left: 50%;
   width: 31rpx;
   height: 3rpx;
@@ -389,6 +402,7 @@ textarea {
 }
 
 .segment {
+  position: relative;
   height: 91rpx;
   margin-top: 20rpx;
   padding: 0 7rpx;
@@ -398,7 +412,20 @@ textarea {
   background: #fbfbfb;
 }
 
+.segment-indicator {
+  position: absolute;
+  top: 7rpx;
+  bottom: 7rpx;
+  left: 7rpx;
+  border-radius: 11rpx;
+  background: #f75b9c;
+  transition: transform 0.22s ease;
+  pointer-events: none;
+}
+
 .segment-item {
+  position: relative;
+  z-index: 1;
   flex: 1;
   height: 82rpx;
   border-radius: 11rpx;
@@ -408,11 +435,12 @@ textarea {
   color: #8f8f8f;
   font-size: 28rpx;
   font-weight: 700;
+  transition: color 0.18s ease, transform 0.18s ease;
 }
 
 .segment-item--active {
-  background: #f75b9c;
   color: #fff;
+  transform: scale(1.02);
 }
 
 .choice-grid {

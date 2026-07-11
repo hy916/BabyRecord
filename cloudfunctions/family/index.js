@@ -10,6 +10,7 @@ const families = db.collection('families')
 const members = db.collection('family_members')
 const invites = db.collection('invites')
 const reminderSettings = db.collection('reminder_settings')
+const userPreferences = db.collection('user_preferences')
 
 function randomToken () {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
@@ -51,6 +52,12 @@ async function buildFamily (familyId, openid) {
   const familyResult = await families.doc(familyId).get()
   const memberResult = await members.where({ familyId }).get()
   const family = familyResult.data
+  // 老家庭可能没有 familyCode，自动补上
+  if (!family.familyCode) {
+    const familyCode = await generateUniqueFamilyCode()
+    await families.doc(familyId).update({ data: { familyCode } })
+    family.familyCode = familyCode
+  }
   return {
     ...family,
     id: family._id,
@@ -247,6 +254,34 @@ async function clearReminderSettings (event, openid) {
   return { ok: true }
 }
 
+async function saveQuickActionOrder (event, openid) {
+  const order = Array.isArray(event.quickActionOrder) ? event.quickActionOrder : []
+  if (order.length === 0) {
+    throw new Error('快捷操作顺序不能为空')
+  }
+
+  const now = Date.now()
+  const existed = await userPreferences.where({ openid }).limit(1).get()
+  if (existed.data.length > 0) {
+    await userPreferences.doc(existed.data[0]._id).update({
+      data: { quickActionOrder: order, updatedAt: now }
+    })
+  } else {
+    await userPreferences.add({
+      data: { openid, quickActionOrder: order, createdAt: now, updatedAt: now }
+    })
+  }
+  return { ok: true, quickActionOrder: order }
+}
+
+async function getQuickActionOrder (event, openid) {
+  const existed = await userPreferences.where({ openid }).limit(1).get()
+  if (existed.data.length > 0 && Array.isArray(existed.data[0].quickActionOrder)) {
+    return { quickActionOrder: existed.data[0].quickActionOrder }
+  }
+  return { quickActionOrder: [] }
+}
+
 exports.main = async (event) => {
   const { OPENID } = cloud.getWXContext()
   assertOpenid(OPENID)
@@ -260,6 +295,8 @@ exports.main = async (event) => {
   if (action === 'joinByFamilyCode') return { family: await joinByFamilyCode(event, OPENID) }
   if (action === 'updateReminderSettings') return updateReminderSettings(event, OPENID)
   if (action === 'clearReminderSettings') return clearReminderSettings(event, OPENID)
+  if (action === 'saveQuickActionOrder') return saveQuickActionOrder(event, OPENID)
+  if (action === 'getQuickActionOrder') return getQuickActionOrder(event, OPENID)
 
   throw new Error(`未知家庭操作：${action}`)
 }

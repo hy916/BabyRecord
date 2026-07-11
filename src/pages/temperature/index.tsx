@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Text, View } from '@tarojs/components'
 import Taro, { useRouter } from '@tarojs/taro'
-import { Card, DateTimeRow, NoteCard, PageShell, SelectRow, TipCard } from '../../components/ui'
+import { Card, DateTimeRow, NoteCard, PageShell, SelectRow } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { DateTimeValue, nowDateTime, saveRecord, updateRecord } from '../../utils/records'
 import './index.scss'
@@ -81,7 +81,6 @@ export default function TemperaturePage () {
       </Card>
 
       <NoteCard placeholder='记录测量部位、宝宝状态等，如腋温测量、是否发烧等' initialValue={note} onChange={setNote} />
-      <TipCard icon='🌡️'>测量小贴士建议在宝宝安静状态下测量，腋下测量时间至少3-5分钟。如体温异常，请及时咨询医生。</TipCard>
     </PageShell>
   )
 }

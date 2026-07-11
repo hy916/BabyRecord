@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Image, Input, Picker, Switch, Text, View } from '@tarojs/components'
 import Taro, { useDidShow, useLoad, useShareAppMessage } from '@tarojs/taro'
 import { babyStorageKey, isBabyInfoComplete } from '../../utils/baby'
-import { cacheFamily, createFamilyInvite, ensureCloudFamily, familyStorageKey, joinFamilyByInvite, updateCloudFamilyBaby, updateCloudFamilyMemberRole, type FamilyInfo } from '../../utils/family'
+import { cacheFamily, createFamilyInvite, ensureCloudFamily, familyStorageKey, fetchCloudQuickActionOrder, joinFamilyByCode, joinFamilyByInvite, syncQuickActionOrderToCloud, updateCloudFamilyBaby, updateCloudFamilyMemberRole, type FamilyInfo } from '../../utils/family'
 import { appIcons, iconForRecordType, recordIcons } from '../../utils/icons'
 import { lastMutatedRecordStorageKey, routeForRecordEdit } from '../../utils/record-edit'
 import { ReminderSettings, clearCloudReminderSettings, createDefaultReminderSettings, normalizeReminderSettings, reminderStorageKey, requestReminderSubscription, saveReminderSettings, syncReminderSettingsToCloud } from '../../utils/reminder'
 import { BabyRecord, RecordType, currentTimeValue, fetchRecordsFromCloud, getRecords, pad, recordsStorageKey, relativeRecordLabel, removeAllRecordsForFamily, watchFamilyRecords } from '../../utils/records'
+import { generateQrMatrix } from '../../utils/qrcode'
 import './index.scss'
 
 type QuickAction = {
@@ -343,8 +344,10 @@ export default function Index () {
   const [useCustomCaregiverRole, setUseCustomCaregiverRole] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [showFamilyPanel, setShowFamilyPanel] = useState(false)
+  const [familyTab, setFamilyTab] = useState(0)
   const [showReminderPanel, setShowReminderPanel] = useState(false)
   const [showDataPanel, setShowDataPanel] = useState(false)
+  const [joinFamilyCode, setJoinFamilyCode] = useState('')
   const [showAllRecords, setShowAllRecords] = useState(false)
   const [records, setRecords] = useState<BabyRecord[]>([])
   const [quickExpanded, setQuickExpanded] = useState(false)
@@ -360,6 +363,7 @@ export default function Index () {
   const quickDraggingRef = useRef(false)
   const suppressNextQuickClickRef = useRef(false)
   const familySyncVersionRef = useRef(0)
+  const quickActionCloudSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const collapseQuickPanel = () => {
     setQuickExpanded(false)
@@ -504,6 +508,26 @@ export default function Index () {
     quickActionOrderRef.current = savedQuickActionOrder
     setQuickActionOrder(savedQuickActionOrder)
     void acceptFamilyInvite(options as Record<string, string | undefined>)
+
+    const familyCodeParam = decodeQueryValue((options as Record<string, string | undefined>).familyCode)
+    if (familyCodeParam) {
+      Taro.showLoading({ title: '正在加入…' })
+      void joinFamilyByCode(familyCodeParam, '家人').then((joined) => {
+        Taro.hideLoading()
+        if (joined) {
+          saveFamily(joined)
+          setFamilyCloudReady(true)
+          Taro.showToast({ title: '已加入家庭记录', icon: 'success' })
+        } else {
+          Taro.showModal({
+            title: '加入失败',
+            content: '家庭号不存在或已失效，请确认后重试。',
+            showCancel: false,
+            confirmColor: '#f75b9c'
+          })
+        }
+      })
+    }
   })
 
   useEffect(() => {
@@ -515,6 +539,19 @@ export default function Index () {
       void watcher?.close()
     }
   }, [family.id, familyCloudReady])
+
+  useEffect(() => {
+    if (!familyCloudReady) return
+    void fetchCloudQuickActionOrder().then(cloudOrder => {
+      if (!cloudOrder || cloudOrder.length === 0) return
+      const normalized = normalizeQuickActionOrder(cloudOrder)
+      if (normalized.join(',') !== quickActionOrderRef.current.join(',')) {
+        quickActionOrderRef.current = normalized
+        setQuickActionOrder(normalized)
+        Taro.setStorageSync(quickActionOrderStorageKey, normalized)
+      }
+    })
+  }, [familyCloudReady])
 
   useDidShow(() => {
     collapseQuickPanel()
@@ -840,10 +877,76 @@ export default function Index () {
   }
 
   const copyFamilyCode = () => {
+    const code = family.familyCode || family.id
     Taro.setClipboardData({
-      data: family.id,
+      data: code,
       success: () => Taro.showToast({ title: '家庭号已复制', icon: 'success' })
     })
+  }
+
+  const scanToJoinFamily = () => {
+    Taro.scanCode({
+      onlyFromCamera: false,
+      scanType: ['qrCode'],
+      success: async (res) => {
+        const result = res.result || ''
+        const match = result.match(/familyCode=([A-Za-z0-9]+)/)
+        if (!match) {
+          Taro.showToast({ title: '不是有效的家庭二维码', icon: 'none' })
+          return
+        }
+        const code = match[1]
+        Taro.showLoading({ title: '正在加入…' })
+        try {
+          const joined = await joinFamilyByCode(code, '家人')
+          if (joined) {
+            saveFamily(joined)
+            setFamilyCloudReady(true)
+            Taro.hideLoading()
+            Taro.showToast({ title: '已加入家庭记录', icon: 'success' })
+            setShowSettings(false)
+          }
+        } catch {
+          Taro.hideLoading()
+          Taro.showModal({
+            title: '加入失败',
+            content: '家庭号不存在或已失效，请确认后重试。',
+            showCancel: false,
+            confirmColor: '#f75b9c'
+          })
+        }
+      },
+      fail: () => {}
+    })
+  }
+
+  const submitJoinFamilyCode = async () => {
+    const code = joinFamilyCode.trim()
+    if (code.length !== 6) {
+      Taro.showToast({ title: '请输入6位家庭号', icon: 'none' })
+      return
+    }
+    Taro.showLoading({ title: '正在加入…' })
+    try {
+      const joined = await joinFamilyByCode(code, '家人')
+      if (joined) {
+        saveFamily(joined)
+        setFamilyCloudReady(true)
+        Taro.hideLoading()
+        Taro.showToast({ title: '已加入家庭记录', icon: 'success' })
+        setShowFamilyPanel(false)
+        setJoinFamilyCode('')
+        setShowSettings(false)
+      }
+    } catch {
+      Taro.hideLoading()
+      Taro.showModal({
+        title: '加入失败',
+        content: '家庭号不存在或已失效，请确认后重试。',
+        showCancel: false,
+        confirmColor: '#f75b9c'
+      })
+    }
   }
 
   const refreshFamilyMembers = async () => {
@@ -875,6 +978,10 @@ export default function Index () {
     quickActionOrderRef.current = next
     setQuickActionOrder(next)
     Taro.setStorageSync(quickActionOrderStorageKey, next)
+    if (quickActionCloudSyncTimerRef.current) clearTimeout(quickActionCloudSyncTimerRef.current)
+    quickActionCloudSyncTimerRef.current = setTimeout(() => {
+      void syncQuickActionOrderToCloud(next)
+    }, 1500)
   }
 
   const getTouchPoint = (event: unknown) => {
@@ -971,6 +1078,17 @@ export default function Index () {
   const recordListTitle = selectedRecordType ? `${rangeLabel}${selectedRecordLabel}记录` : `${rangeLabel}记录`
   const babyDisplayName = baby.name || '宝宝信息未填写'
 
+  const statCardMap: Record<RecordType, { title: string; count: number; extra: string; numClass: string }> = {
+    feed: { title: '喂奶统计', count: feedCount, extra: `${sumMl(rangeFeedRecords)}mL`, numClass: 'stat-num--feed' },
+    diaper: { title: '尿布统计', count: diaperCount, extra: `小${diaperSummary.pee}次·大${diaperSummary.stool}次·混${diaperSummary.mixed}次`, numClass: 'stat-num--diaper' },
+    sleep: { title: '睡眠统计', count: sleepCount, extra: formatMinutes(sumSleepMinutes(rangeSleepRecords)), numClass: 'stat-num--sleep' },
+    pump: { title: '吸奶统计', count: pumpCount, extra: `${sumMl(rangePumpRecords)}mL`, numClass: 'stat-num--pump' },
+    food: { title: '辅食统计', count: foodCount, extra: `${sumFoodGram(rangeFoodRecords)}g`, numClass: 'stat-num--food' },
+    temperature: { title: '体温统计', count: temperatureCount, extra: latestTemperature, numClass: 'stat-num--temperature' }
+  }
+  const primaryStatTypes = quickActionOrder.slice(0, 3)
+  const extraStatTypes = quickActionOrder.slice(3)
+
   return (
     <View className='home-page'>
       <View className='home-top'>
@@ -990,7 +1108,8 @@ export default function Index () {
 
       <View className='home-main'>
         <View className='activity-head'>
-          <View className='stat-range-tabs'>
+          <View className={`stat-range-tabs stat-range-tabs--${statRange}`}>
+            <View className='stat-range-indicator' />
             {statRanges.map(item => (
               <View
                 key={item.key}
@@ -1007,58 +1126,40 @@ export default function Index () {
         </View>
 
         <View className='stats'>
-          <View
-            className={`stat-card ${selectedRecordType === 'feed' ? 'stat-card--active' : ''}`}
-            onClick={() => toggleRecordFilter('feed')}
-          >
-            <Text className='stat-title'>喂奶统计</Text>
-            <Text className='stat-num stat-num--feed'>{feedCount}<Text className='stat-unit'>次</Text></Text>
-            <Text className='stat-extra'>{sumMl(rangeFeedRecords)}mL</Text>
+          <View className='stats-grid'>
+            {primaryStatTypes.map(type => {
+              const config = statCardMap[type]
+              return (
+                <View
+                  key={type}
+                  className={`stat-card ${selectedRecordType === type ? 'stat-card--active' : ''}`}
+                  onClick={() => toggleRecordFilter(type)}
+                >
+                  <Text className='stat-title'>{config.title}</Text>
+                  <Text className={`stat-num ${config.numClass}`}>{config.count}<Text className='stat-unit'>次</Text></Text>
+                  <Text className='stat-extra'>{config.extra}</Text>
+                </View>
+              )
+            })}
           </View>
-          <View
-            className={`stat-card ${selectedRecordType === 'diaper' ? 'stat-card--active' : ''}`}
-            onClick={() => toggleRecordFilter('diaper')}
-          >
-            <Text className='stat-title'>尿布统计</Text>
-            <Text className='stat-num stat-num--diaper'>{diaperCount}<Text className='stat-unit'>次</Text></Text>
-            <Text className='stat-extra'>小{diaperSummary.pee}次·大{diaperSummary.stool}次·混{diaperSummary.mixed}次</Text>
+          <View className={`stats-extra ${statsExpanded ? 'stats-extra--expanded' : 'stats-extra--collapsed'}`}>
+            <View className='stats-extra-grid'>
+              {extraStatTypes.map(type => {
+                const config = statCardMap[type]
+                return (
+                  <View
+                    key={type}
+                    className={`stat-card ${selectedRecordType === type ? 'stat-card--active' : ''}`}
+                    onClick={() => toggleRecordFilter(type)}
+                  >
+                    <Text className='stat-title'>{config.title}</Text>
+                    <Text className={`stat-num ${config.numClass}`}>{config.count}<Text className='stat-unit'>次</Text></Text>
+                    <Text className='stat-extra'>{config.extra}</Text>
+                  </View>
+                )
+              })}
+            </View>
           </View>
-          <View
-            className={`stat-card ${selectedRecordType === 'sleep' ? 'stat-card--active' : ''}`}
-            onClick={() => toggleRecordFilter('sleep')}
-          >
-            <Text className='stat-title'>睡眠统计</Text>
-            <Text className='stat-num stat-num--sleep'>{sleepCount}<Text className='stat-unit'>次</Text></Text>
-            <Text className='stat-extra'>{formatMinutes(sumSleepMinutes(rangeSleepRecords))}</Text>
-          </View>
-          {statsExpanded ? (
-            <>
-              <View
-                className={`stat-card ${selectedRecordType === 'pump' ? 'stat-card--active' : ''}`}
-                onClick={() => toggleRecordFilter('pump')}
-              >
-                <Text className='stat-title'>吸奶统计</Text>
-                <Text className='stat-num stat-num--pump'>{pumpCount}<Text className='stat-unit'>次</Text></Text>
-                <Text className='stat-extra'>{sumMl(rangePumpRecords)}mL</Text>
-              </View>
-              <View
-                className={`stat-card ${selectedRecordType === 'food' ? 'stat-card--active' : ''}`}
-                onClick={() => toggleRecordFilter('food')}
-              >
-                <Text className='stat-title'>辅食统计</Text>
-                <Text className='stat-num stat-num--food'>{foodCount}<Text className='stat-unit'>次</Text></Text>
-                <Text className='stat-extra'>{sumFoodGram(rangeFoodRecords)}g</Text>
-              </View>
-              <View
-                className={`stat-card ${selectedRecordType === 'temperature' ? 'stat-card--active' : ''}`}
-                onClick={() => toggleRecordFilter('temperature')}
-              >
-                <Text className='stat-title'>体温统计</Text>
-                <Text className='stat-num stat-num--temperature'>{temperatureCount}<Text className='stat-unit'>次</Text></Text>
-                <Text className='stat-extra'>{latestTemperature}</Text>
-              </View>
-            </>
-          ) : null}
           <View className='stats-actions'>
             <View className='stats-action' onClick={() => setStatsExpanded(!statsExpanded)}>
               {statsExpanded ? '收起' : '展开更多'}
@@ -1153,23 +1254,17 @@ export default function Index () {
             <Text className='editor-title'>设置</Text>
             <View className='settings-row' onClick={openFamilyPanel}>
               <Image className='settings-icon settings-icon--image' src={appIcons.family} mode='aspectFit' />
-              <Text className='settings-text'>邀请家人一起记录</Text>
+              <Text className='settings-text'>家庭记录</Text>
               <Text className='settings-chevron'>›</Text>
             </View>
 		            <View className='settings-row' onClick={openReminderPanel}>
 		              <Image className='settings-icon settings-icon--image' src={appIcons.reminder} mode='aspectFit' />
-	              <View className='settings-text-wrap'>
-	                <Text className='settings-text'>提醒功能</Text>
-                <Text className='settings-subtext'>{reminderSettings.enabled ? `${reminderSettings.time} 订阅消息提醒` : '未开启'}</Text>
-	              </View>
+                <Text className='settings-text'>提醒功能</Text>
 	              <Text className='settings-chevron'>›</Text>
 	            </View>
 		            <View className='settings-row' onClick={openDataPanel}>
 		              <Image className='settings-icon settings-icon--image' src={appIcons.data} mode='aspectFit' />
-	              <View className='settings-text-wrap'>
-	                <Text className='settings-text'>数据导入导出</Text>
-	                <Text className='settings-subtext'>换账号迁移，或发给医生查看</Text>
-	              </View>
+                <Text className='settings-text'>数据迁移</Text>
 	              <Text className='settings-chevron'>›</Text>
             </View>
             <Button className='settings-row' openType='contact'>
@@ -1188,7 +1283,7 @@ export default function Index () {
 	      {showDataPanel && (
 	        <View className='editor-mask'>
 	          <View className='data-panel'>
-	            <Text className='editor-title'>数据导入导出</Text>
+	            <Text className='editor-title'>数据迁移</Text>
 	            <View className='data-hero'>
 	              <View>
 	                <Text className='data-kicker'>当前本地数据</Text>
@@ -1282,65 +1377,149 @@ export default function Index () {
         <View className='editor-mask'>
           <View className='family-panel'>
             <Text className='editor-title'>家庭记录</Text>
-            <View className='family-hero'>
-              <View>
-                <Text className='family-kicker'>当前家庭</Text>
-                <Text className='family-title'>{family.babyName || baby.name || '宝宝'}的记录家庭</Text>
-              </View>
-              <Text className='family-count'>{family.members.length}人</Text>
-            </View>
 
-            <View className='invite-box'>
-              <Text className='invite-title'>邀请身份</Text>
-              <Picker
-                mode='selector'
-                range={familyRoles}
-                value={invitedRoleIndex}
-                onChange={(event) => changeInvitedRole(Number(event.detail.value))}
-              >
-                <View className='invite-role'>
-                  <Text>{familyRoles[invitedRoleIndex]}</Text>
-                  <Text className='editor-chevron'>›</Text>
-                </View>
-              </Picker>
-            </View>
-
-            <Button className='share-family-btn' openType='share'>
-              <Text className='share-family-icon'>＋</Text>
-              <Text>发送邀请给家人</Text>
-            </Button>
-
-            <View className='invite-tools'>
-              <Text className='invite-status'>{inviteToken ? '邀请7天内有效' : '邀请链接生成中'}</Text>
-              <View className='invite-tool-actions'>
-                <Text className='invite-tool' onClick={copyInvitePath}>复制邀请路径</Text>
-                <Text className='invite-tool' onClick={() => void refreshFamilyMembers()}>刷新成员</Text>
-              </View>
-            </View>
-
-            <View className='family-code-row' onClick={copyFamilyCode}>
-              <View>
-                <Text className='family-code-label'>家庭号</Text>
-                <Text className='family-code'>{family.id}</Text>
-              </View>
-              <Text className='family-code-copy'>复制</Text>
-            </View>
-
-            <View className='member-list'>
-              <Text className='member-list-title'>家庭成员</Text>
-              {family.members.map(member => (
-                <View className='member-row' key={member.id}>
-                  <Text className='member-avatar'>{member.isOwner ? '我' : member.name.slice(0, 1)}</Text>
-                  <View className='member-main'>
-                    <Text className='member-name'>{member.name}</Text>
-                    <Text className='member-role'>{member.role}</Text>
-                  </View>
-                  <Text className='member-status'>已加入</Text>
+            <View className='family-tabs'>
+              {['邀请家人', '扫一扫加入', '输入家庭号'].map((label, idx) => (
+                <View
+                  key={label}
+                  className={`family-tab ${familyTab === idx ? 'family-tab--active' : ''}`}
+                  onClick={() => setFamilyTab(idx)}
+                >
+                  <Text className='family-tab-text'>{label}</Text>
                 </View>
               ))}
             </View>
 
-            <Text className='family-tip'>通过微信分享打开邀请后，家人会加入同一个家庭记录入口。记录会同步到微信云开发，并在家人设备上实时刷新。</Text>
+            {familyTab === 0 && (
+              <View className='family-tab-content'>
+                <View className='family-hero'>
+                  <View>
+                    <Text className='family-kicker'>当前家庭</Text>
+                    <Text className='family-title'>{family.babyName || baby.name || '宝宝'}的记录家庭</Text>
+                  </View>
+                  <Text className='family-count'>{family.members.length}人</Text>
+                </View>
+
+                <View className='invite-box'>
+                  <Text className='invite-title'>邀请身份</Text>
+                  <Picker
+                    mode='selector'
+                    range={familyRoles}
+                    value={invitedRoleIndex}
+                    onChange={(event) => changeInvitedRole(Number(event.detail.value))}
+                  >
+                    <View className='invite-role'>
+                      <Text>{familyRoles[invitedRoleIndex]}</Text>
+                      <Text className='editor-chevron'>›</Text>
+                    </View>
+                  </Picker>
+                </View>
+
+                <Button className='share-family-btn' openType='share'>
+                  <Text className='share-family-icon'>＋</Text>
+                  <Text>发送邀请给家人</Text>
+                </Button>
+
+                <View className='invite-tools'>
+                  <Text className='invite-status'>{inviteToken ? '邀请7天内有效' : '邀请链接生成中'}</Text>
+                  <View className='invite-tool-actions'>
+                    <Text className='invite-tool' onClick={copyInvitePath}>复制邀请路径</Text>
+                    <Text className='invite-tool' onClick={() => void refreshFamilyMembers()}>刷新成员</Text>
+                  </View>
+                </View>
+
+                <View className='family-code-row' onClick={copyFamilyCode}>
+                  <View>
+                    <Text className='family-code-label'>家庭号</Text>
+                    <Text className='family-code'>{family.familyCode || family.id}</Text>
+                  </View>
+                  <Text className='family-code-copy'>复制</Text>
+                </View>
+
+                {family.familyCode && (
+                  <View className='family-qr-section'>
+                    <Text className='family-qr-label'>家庭二维码</Text>
+                    <View className='family-qr-box'>
+                      {(() => {
+                        const matrix = generateQrMatrix(`familyCode=${family.familyCode}`)
+                        return (
+                          <View
+                            style={{
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              width: '300rpx',
+                              height: '300rpx'
+                            }}
+                          >
+                            {matrix.map((row, r) =>
+                              row.map((cell, c) => (
+                                <View
+                                  key={`${r}-${c}`}
+                                  style={{
+                                    width: `${100 / matrix.length}%`,
+                                    height: `${100 / matrix.length}%`,
+                                    backgroundColor: cell === 1 ? '#000' : 'transparent'
+                                  }}
+                                />
+                              ))
+                            )}
+                          </View>
+                        )
+                      })()}
+                    </View>
+                    <Text className='family-qr-save-hint'>家人扫码即可加入</Text>
+                  </View>
+                )}
+
+                <View className='member-list'>
+                  <Text className='member-list-title'>家庭成员</Text>
+                  {family.members.map(member => (
+                    <View className='member-row' key={member.id}>
+                      <Text className='member-avatar'>{member.isOwner ? '我' : member.name.slice(0, 1)}</Text>
+                      <View className='member-main'>
+                        <Text className='member-name'>{member.name}</Text>
+                        <Text className='member-role'>{member.role}</Text>
+                      </View>
+                      <Text className='member-status'>已加入</Text>
+                    </View>
+                  ))}
+                </View>
+
+                <Text className='family-tip'>通过微信分享打开邀请后，家人会加入同一个家庭记录入口。记录会同步到微信云开发，并在家人设备上实时刷新。</Text>
+              </View>
+            )}
+
+            {familyTab === 1 && (
+              <View className='family-tab-content'>
+                <View className='family-scan-section'>
+                  <Text className='family-scan-desc'>扫描对方分享的家庭二维码，即可加入对方的记录家庭。</Text>
+                  <View className='family-scan-btn' onClick={scanToJoinFamily}>
+                    <Text className='family-scan-btn-text'>扫一扫</Text>
+                  </View>
+                </View>
+              </View>
+            )}
+
+            {familyTab === 2 && (
+              <View className='family-tab-content'>
+                <View className='family-code-input-section'>
+                  <Text className='family-code-hint'>请输入对方分享的6位家庭号</Text>
+                  <Input
+                    className='join-code-input'
+                    type='number'
+                    maxlength={6}
+                    value={joinFamilyCode}
+                    placeholder='如：583721'
+                    placeholderClass='note-placeholder'
+                    onInput={(e) => {
+                      setJoinFamilyCode(String(e.detail.value))
+                      return e.detail.value
+                    }}
+                  />
+                  <View className='family-code-join-btn' onClick={() => void submitJoinFamilyCode()}>加入</View>
+                </View>
+              </View>
+            )}
 
             <View className='editor-actions'>
               <View className='editor-btn editor-btn--ghost' onClick={() => setShowFamilyPanel(false)}>关闭</View>
