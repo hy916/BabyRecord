@@ -12,6 +12,9 @@ const typeKeywords: Array<{ type: RecordType; words: string[] }> = [
   { type: 'sleep', words: ['睡觉', '入睡', '醒了', '起床', '睡眠', '睡了', '哄睡'] },
   { type: 'pump', words: ['吸奶', '挤奶', '泵奶'] },
   { type: 'food', words: ['辅食', '吃东西', '吃了', '米粉', '果泥', '肉泥', '蔬菜泥'] },
+  { type: 'medicine', words: ['吃药', '喂药', '用药', '药水', '药片'] },
+  { type: 'vaccine', words: ['疫苗', '接种', '打针'] },
+  { type: 'illness', words: ['生病', '咳嗽', '流鼻涕', '腹泻', '呕吐', '皮疹'] },
   { type: 'temperature', words: ['体温', '发烧', '量体温', '测温', '温度'] }
 ]
 
@@ -219,6 +222,35 @@ function parseTemperature (text: string): Record<string, string> {
   return params
 }
 
+function parseMedicine (text: string): Record<string, string> {
+  const params: Record<string, string> = {}
+  const doseMatch = text.match(/(\d+(?:\.\d+)?)\s*(毫升|mL|ml|片|包|滴)/)
+  if (doseMatch) {
+    params.dosage = doseMatch[1]
+    params.unit = doseMatch[2] === '毫升' ? 'mL' : doseMatch[2]
+  }
+  if (text.includes('外用')) params.route = '外用'
+  else if (text.includes('雾化')) params.route = '雾化'
+  else params.route = '口服'
+  return params
+}
+
+function parseVaccine (text: string): Record<string, string> {
+  const params: Record<string, string> = {}
+  const vaccine = text.replace(/.*?(?:疫苗|接种|打针)/, '').replace(/[，。,.]/g, '')
+  if (vaccine) params.vaccineName = vaccine.slice(0, 20)
+  return params
+}
+
+function parseIllness (text: string): Record<string, string> {
+  const params: Record<string, string> = {}
+  const symptom = ['发热', '咳嗽', '流鼻涕', '腹泻', '呕吐', '皮疹'].find(item => text.includes(item))
+  if (symptom) params.symptom = symptom
+  const tempMatch = text.match(/(\d{2}(?:\.\d)?)\s*度?/)
+  if (tempMatch) params.temperature = tempMatch[1]
+  return params
+}
+
 export function parseSpeechCommand (text: string): ParsedSpeech | null {
   const normalizedText = normalizeSpeechCommand(text)
   const type = detectType(normalizedText)
@@ -231,6 +263,9 @@ export function parseSpeechCommand (text: string): ParsedSpeech | null {
     case 'sleep': params = parseSleep(normalizedText); break
     case 'pump': params = parsePump(normalizedText); break
     case 'food': params = parseFood(normalizedText); break
+    case 'medicine': params = parseMedicine(normalizedText); break
+    case 'vaccine': params = parseVaccine(normalizedText); break
+    case 'illness': params = parseIllness(normalizedText); break
     case 'temperature': params = parseTemperature(normalizedText); break
   }
 

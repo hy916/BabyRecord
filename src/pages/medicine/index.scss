@@ -1,0 +1,27 @@
+.medicine-card {
+  padding: 0 32rpx;
+}
+
+.medicine-input-row {
+  min-height: 132rpx;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1rpx solid #ededed;
+}
+
+.medicine-input {
+  width: 300rpx;
+  height: 67rpx;
+  padding: 0 20rpx;
+  border-radius: 13rpx;
+  background: #fbfbfb;
+  color: #e33f90;
+  font-size: 30rpx;
+  font-weight: 700;
+  text-align: right;
+}
+
+.medicine-input--small {
+  width: 172rpx;
+}

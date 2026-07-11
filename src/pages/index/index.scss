@@ -669,9 +669,34 @@
   line-height: 34rpx;
 }
 
+.family-code-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 20rpx;
+  padding: 22rpx 24rpx;
+  border-radius: 16rpx;
+  background: #f7f8fa;
+}
+
+.family-code-toggle-text {
+  color: #303134;
+  font-size: 28rpx;
+  font-weight: 700;
+}
+
+.family-code-toggle-arrow {
+  color: #e33f90;
+  font-size: 25rpx;
+  font-weight: 700;
+}
+
+.family-code-body {
+  margin-top: 16rpx;
+}
+
 .family-code-row {
   min-height: 98rpx;
-  margin-top: 20rpx;
   padding: 18rpx 24rpx;
   border-radius: 16rpx;
   display: flex;
@@ -1045,7 +1070,7 @@
 }
 
 .stats-extra--expanded {
-  max-height: 240rpx;
+  max-height: 690rpx;
   margin-top: 18rpx;
   padding-bottom: 28rpx;
   opacity: 1;

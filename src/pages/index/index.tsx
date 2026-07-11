@@ -28,7 +28,10 @@ const actionTemplates: QuickAction[] = [
   { title: '记睡眠', desc: '未开始', icon: recordIcons.sleep, path: '/pages/sleep/index', tone: 'blue', recordType: 'sleep' },
   { title: '记吸奶', desc: '未开始', icon: recordIcons.pump, path: '/pages/pump/index', tone: 'purple', recordType: 'pump' },
   { title: '记辅食', desc: '未开始', icon: recordIcons.food, path: '/pages/food/index', tone: 'green', recordType: 'food' },
-  { title: '记体温', desc: '未开始', icon: recordIcons.temperature, path: '/pages/temperature/index', tone: 'red', recordType: 'temperature' }
+  { title: '记体温', desc: '未开始', icon: recordIcons.temperature, path: '/pages/temperature/index', tone: 'red', recordType: 'temperature' },
+  { title: '记吃药', desc: '未开始', icon: recordIcons.medicine, path: '/pages/medicine/index', tone: 'purple', recordType: 'medicine' },
+  { title: '记疫苗', desc: '未开始', icon: recordIcons.vaccine, path: '/pages/vaccine/index', tone: 'blue', recordType: 'vaccine' },
+  { title: '记生病', desc: '未开始', icon: recordIcons.illness, path: '/pages/illness/index', tone: 'red', recordType: 'illness' }
 ]
 
 const recordTypeLabels: Record<RecordType, string> = {
@@ -37,7 +40,10 @@ const recordTypeLabels: Record<RecordType, string> = {
   sleep: '睡眠',
   pump: '吸奶',
   food: '辅食',
-  temperature: '体温'
+  temperature: '体温',
+  medicine: '吃药',
+  vaccine: '疫苗',
+  illness: '生病'
 }
 
 type BabyInfo = {
@@ -86,7 +92,7 @@ const gestationalDayOptions = Array.from({ length: 7 }, (_, index) => `${index}�
 const deliveryTypes: BabyInfo['deliveryType'][] = ['顺产', '剖腹产']
 const familyRoles = ['爸爸', '妈妈', '爷爷奶奶', '外公外婆', '其他家人']
 const caregiverRoles = ['爸爸', '妈妈', '爷爷', '奶奶', '外公', '外婆', '其他']
-const reminderRecordTypes: RecordType[] = ['feed', 'diaper', 'sleep', 'pump', 'food', 'temperature']
+const reminderRecordTypes: RecordType[] = ['feed', 'diaper', 'sleep', 'pump', 'food', 'temperature', 'medicine', 'vaccine', 'illness']
 const defaultQuickActionOrder = actionTemplates.map(item => item.recordType)
 
 function createDefaultBaby (): BabyInfo {
@@ -366,6 +372,7 @@ export default function Index () {
   const [useCustomCaregiverRole, setUseCustomCaregiverRole] = useState(false)
   const [showFamilyPanel, setShowFamilyPanel] = useState(false)
   const [familyTab, setFamilyTab] = useState(0)
+  const [showFamilyCode, setShowFamilyCode] = useState(false)
   const [showReminderPanel, setShowReminderPanel] = useState(false)
   const [showDataPanel, setShowDataPanel] = useState(false)
   const [joinFamilyCode, setJoinFamilyCode] = useState('')
@@ -743,7 +750,7 @@ export default function Index () {
 
     saveFamily(cloudFamily)
     setFamilyCloudReady(true)
-    const token = await createFamilyInvite(cloudFamily.id, '其他家人')
+    const token = await createFamilyInvite(cloudFamily.id)
     setInviteToken(token)
     return token
   }
@@ -1144,8 +1151,9 @@ export default function Index () {
     if (!point || !box) return
 
     const column = Math.max(0, Math.min(2, Math.floor(((point.clientX - box.left) / box.width) * 3)))
-    const row = Math.max(0, Math.min(1, Math.floor(((point.clientY - box.top) / box.height) * 2)))
     const currentOrder = quickActionOrderRef.current
+    const rowCount = Math.max(1, Math.ceil(currentOrder.length / 3))
+    const row = Math.max(0, Math.min(rowCount - 1, Math.floor(((point.clientY - box.top) / box.height) * rowCount)))
     const targetType = currentOrder[Math.min(currentOrder.length - 1, row * 3 + column)]
     if (!targetType || targetType === draggingQuickType) return
 
@@ -1180,12 +1188,18 @@ export default function Index () {
   const pumpCount = rangedRecords.filter(record => record.type === 'pump').length
   const foodCount = rangedRecords.filter(record => record.type === 'food').length
   const temperatureCount = rangedRecords.filter(record => record.type === 'temperature').length
+  const medicineCount = rangedRecords.filter(record => record.type === 'medicine').length
+  const vaccineCount = rangedRecords.filter(record => record.type === 'vaccine').length
+  const illnessCount = rangedRecords.filter(record => record.type === 'illness').length
   const rangeFeedRecords = rangedRecords.filter(record => record.type === 'feed')
   const rangeDiaperRecords = rangedRecords.filter(record => record.type === 'diaper')
   const rangePumpRecords = rangedRecords.filter(record => record.type === 'pump')
   const rangeFoodRecords = rangedRecords.filter(record => record.type === 'food')
   const rangeSleepRecords = rangedRecords.filter(record => record.type === 'sleep')
   const rangeTemperatureRecords = rangedRecords.filter(record => record.type === 'temperature')
+  const rangeMedicineRecords = rangedRecords.filter(record => record.type === 'medicine')
+  const rangeVaccineRecords = rangedRecords.filter(record => record.type === 'vaccine')
+  const rangeIllnessRecords = rangedRecords.filter(record => record.type === 'illness')
   const latestTemperature = rangeTemperatureRecords[0]?.detail.match(/\d+(?:\.\d+)?°C/)?.[0] || '--'
   const diaperSummary = diaperBreakdown(rangeDiaperRecords)
   const visibleRecords = selectedRecordType
@@ -1204,7 +1218,10 @@ export default function Index () {
     sleep: { title: '睡眠统计', count: sleepCount, extra: formatMinutes(sumSleepMinutes(rangeSleepRecords)), numClass: 'stat-num--sleep' },
     pump: { title: '吸奶统计', count: pumpCount, extra: `${sumMl(rangePumpRecords)}mL`, numClass: 'stat-num--pump' },
     food: { title: '辅食统计', count: foodCount, extra: `${sumFoodGram(rangeFoodRecords)}g`, numClass: 'stat-num--food' },
-    temperature: { title: '体温统计', count: temperatureCount, extra: latestTemperature, numClass: 'stat-num--temperature' }
+    temperature: { title: '体温统计', count: temperatureCount, extra: latestTemperature, numClass: 'stat-num--temperature' },
+    medicine: { title: '吃药统计', count: medicineCount, extra: rangeMedicineRecords[0]?.detail || '暂无记录', numClass: 'stat-num--pump' },
+    vaccine: { title: '疫苗统计', count: vaccineCount, extra: rangeVaccineRecords[0]?.detail || '暂无记录', numClass: 'stat-num--feed' },
+    illness: { title: '生病统计', count: illnessCount, extra: rangeIllnessRecords[0]?.detail || '暂无记录', numClass: 'stat-num--temperature' }
   }
   const primaryStatTypes = quickActionOrder.slice(0, 3)
   const extraStatTypes = quickActionOrder.slice(3)
@@ -1516,46 +1533,58 @@ export default function Index () {
                   </View>
                 </View>
 
-                <View className='family-code-row' onClick={copyFamilyCode}>
-                  <View>
-                    <Text className='family-code-label'>家庭号</Text>
-                    <Text className='family-code'>{family.familyCode || family.id}</Text>
-                  </View>
-                  <Text className='family-code-copy'>复制</Text>
+                <View
+                  className={`family-code-toggle ${showFamilyCode ? 'family-code-toggle--open' : ''}`}
+                  onClick={() => setShowFamilyCode(!showFamilyCode)}
+                >
+                  <Text className='family-code-toggle-text'>家庭号与二维码</Text>
+                  <Text className='family-code-toggle-arrow'>{showFamilyCode ? '收起' : '展开'}</Text>
                 </View>
 
-                {family.familyCode && (
-                  <View className='family-qr-section'>
-                    <Text className='family-qr-label'>家庭二维码</Text>
-                    <View className='family-qr-box'>
-                      {(() => {
-                        const matrix = generateQrMatrix(`familyCode=${family.familyCode}`)
-                        return (
-                          <View
-                            style={{
-                              display: 'flex',
-                              flexWrap: 'wrap',
-                              width: '300rpx',
-                              height: '300rpx'
-                            }}
-                          >
-                            {matrix.map((row, r) =>
-                              row.map((cell, c) => (
-                                <View
-                                  key={`${r}-${c}`}
-                                  style={{
-                                    width: `${100 / matrix.length}%`,
-                                    height: `${100 / matrix.length}%`,
-                                    backgroundColor: cell === 1 ? '#000' : 'transparent'
-                                  }}
-                                />
-                              ))
-                            )}
-                          </View>
-                        )
-                      })()}
+                {showFamilyCode && (
+                  <View className='family-code-body'>
+                    <View className='family-code-row' onClick={copyFamilyCode}>
+                      <View>
+                        <Text className='family-code-label'>家庭号</Text>
+                        <Text className='family-code'>{family.familyCode || family.id}</Text>
+                      </View>
+                      <Text className='family-code-copy'>复制</Text>
                     </View>
-                    <Text className='family-qr-save-hint'>家人扫码即可加入</Text>
+
+                    {family.familyCode && (
+                      <View className='family-qr-section'>
+                        <Text className='family-qr-label'>家庭二维码</Text>
+                        <View className='family-qr-box'>
+                          {(() => {
+                            const matrix = generateQrMatrix(`familyCode=${family.familyCode}`)
+                            return (
+                              <View
+                                style={{
+                                  display: 'flex',
+                                  flexWrap: 'wrap',
+                                  width: '300rpx',
+                                  height: '300rpx'
+                                }}
+                              >
+                                {matrix.map((row, r) =>
+                                  row.map((cell, c) => (
+                                    <View
+                                      key={`${r}-${c}`}
+                                      style={{
+                                        width: `${100 / matrix.length}%`,
+                                        height: `${100 / matrix.length}%`,
+                                        backgroundColor: cell === 1 ? '#000' : 'transparent'
+                                      }}
+                                    />
+                                  ))
+                                )}
+                              </View>
+                            )
+                          })()}
+                        </View>
+                        <Text className='family-qr-save-hint'>家人扫码即可加入</Text>
+                      </View>
+                    )}
                   </View>
                 )}
 

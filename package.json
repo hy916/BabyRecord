@@ -14,6 +14,7 @@
     "new": "taro new",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --ext .ts,.tsx",
+    "verify-core": "node scripts/verify-core.mjs",
     "test": "npm run typecheck && node scripts/verify-core.mjs",
     "build:weapp": "NODE_ENV=production taro build --type weapp",
     "build:swan": "taro build --type swan",

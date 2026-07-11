@@ -14,6 +14,10 @@ function normalizeAudioBase64(audioBase64) {
     .replace(/\s/g, '')
 }
 
+function createRequestId () {
+  return `asr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
 function getAudioBuffer(audioBase64) {
   return Buffer.from(normalizeAudioBase64(audioBase64), 'base64')
 }
@@ -271,10 +275,30 @@ async function recognizeWithFallback(audioBase64) {
 
 exports.main = async (event) => {
   const { audioBase64 } = event
+  const requestId = createRequestId()
+  const startedAt = Date.now()
 
   if (!audioBase64) {
-    return { success: false, error: '缺少音频数据' }
+    return { success: false, error: '缺少音频数据', requestId }
   }
 
-  return recognizeWithFallback(audioBase64)
+  const audioInfo = getAudioInfo(audioBase64)
+  if (audioInfo.buffer.length <= 44) {
+    return { success: false, error: '音频数据为空或不完整', requestId }
+  }
+
+  const result = await recognizeWithFallback(audioBase64)
+  // Do not log audio content. These fields are enough to diagnose provider and format failures.
+  console.log(JSON.stringify({
+    event: 'speech_asr',
+    requestId,
+    success: result.success,
+    provider: result.provider || '',
+    format: audioInfo.format,
+    sampleRate: audioInfo.sampleRate,
+    bytes: audioInfo.buffer.length,
+    elapsedMs: Date.now() - startedAt,
+    failedProviders: result.errors?.map(item => item.provider) || []
+  }))
+  return { ...result, requestId }
 }

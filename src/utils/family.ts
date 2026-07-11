@@ -103,24 +103,6 @@ export async function updateCloudFamilyBaby (familyId: string, babyName: string,
     return next
   } catch (error) {
     console.warn('更新云端宝宝信息失败', error)
-    // 从其他账号导入的数据 familyId 不属于当前用户，自动创建新家庭
-    const errMsg = String(error)
-    if (errMsg.includes('无权访问') || errMsg.includes('FUNCTIONS_EXECUTE_FAIL')) {
-      try {
-        const response = await callCloudFunction<FamilyResponse>('family', {
-          action: 'ensureFamily',
-          familyId: '',
-          babyName,
-          babyInfo
-        })
-        const next = normalizeFamily(response.family)
-        cacheFamily(next)
-        return next
-      } catch (fallbackError) {
-        console.warn('自动创建家庭失败', fallbackError)
-        return null
-      }
-    }
     return null
   }
 }
@@ -156,14 +138,13 @@ export async function removeCloudFamilyMember (familyId: string, memberId: strin
   return next
 }
 
-export async function createFamilyInvite (familyId: string, role: string) {
+export async function createFamilyInvite (familyId: string) {
   if (!familyId || !initCloud()) return ''
 
   try {
     const response = await callCloudFunction<InviteResponse>('family', {
       action: 'createInvite',
-      familyId,
-      role
+      familyId
     })
     return response.token
   } catch (error) {

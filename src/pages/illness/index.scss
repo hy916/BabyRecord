@@ -1,0 +1,32 @@
+.illness-card {
+  padding: 0 32rpx 34rpx;
+}
+
+.illness-title {
+  display: block;
+  margin: 30rpx 0 18rpx;
+}
+
+.illness-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16rpx;
+}
+
+.illness-choice {
+  height: 82rpx;
+  border-radius: 14rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f7f7f8;
+  color: #747982;
+  font-size: 27rpx;
+  font-weight: 700;
+}
+
+.illness-choice--active {
+  background: #fff0f4;
+  color: #e74391;
+  box-shadow: inset 0 0 0 2rpx #f7a2c4;
+}

@@ -162,6 +162,13 @@ async function removeFamilyMember (event, openid) {
   }
 
   await members.doc(event.memberId).remove()
+  await invites.where({ familyId: event.familyId }).remove()
+  await families.doc(event.familyId).update({
+    data: {
+      familyCode: await generateUniqueFamilyCode(),
+      updatedAt: Date.now()
+    }
+  })
   return buildFamily(event.familyId, openid)
 }
 
@@ -173,7 +180,6 @@ async function createInvite (event, openid) {
     data: {
       token,
       familyId: event.familyId,
-      role: event.role || '家人',
       createdBy: openid,
       createdAt: now,
       expiresAt: now + 7 * 24 * 60 * 60 * 1000,

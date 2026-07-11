@@ -5,6 +5,7 @@ export type SpeechResult = {
   cancelled?: boolean
   result?: string
   provider?: string
+  requestId?: string
   errors?: Array<{ provider: string; error: string }>
   error?: string
 }

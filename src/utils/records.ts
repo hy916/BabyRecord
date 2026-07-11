@@ -1,7 +1,7 @@
 import Taro from '@tarojs/taro'
-import { callCloudFunction, cloudDatabase, initCloud } from './cloud'
+import { callCloudFunction, initCloud } from './cloud'
 
-export type RecordType = 'feed' | 'diaper' | 'sleep' | 'pump' | 'food' | 'temperature'
+export type RecordType = 'feed' | 'diaper' | 'sleep' | 'pump' | 'food' | 'temperature' | 'medicine' | 'vaccine' | 'illness'
 
 export type DateTimeValue = {
   date: string
@@ -39,6 +39,7 @@ type StoredFamily = {
     name?: string
     role?: string
     isOwner?: boolean
+    isSelf?: boolean
   }>
 }
 
@@ -118,7 +119,7 @@ function normalizeRecord (record: CloudRecord): BabyRecord {
 
 function getCurrentRecorder () {
   const family = Taro.getStorageSync<StoredFamily>(familyStorageKey)
-  const currentMember = family?.members?.find(member => member.isOwner) || family?.members?.[0]
+  const currentMember = family?.members?.find(member => member.isSelf) || family?.members?.find(member => member.isOwner) || family?.members?.[0]
   return {
     familyId: family?.cloudReady ? family.id : undefined,
     authorName: currentMember?.name || '我',
@@ -257,24 +258,27 @@ export function watchFamilyRecords (
   onChange: (records: BabyRecord[]) => void,
   onError?: (error: unknown) => void
 ): RecordWatcher | null {
-  const db = familyId ? cloudDatabase() : null
-  if (!db || !familyId) return null
+  if (!familyId || !initCloud()) return null
 
-  const watcher = db.collection('records').where({ familyId }).watch({
-    onChange: snapshot => {
-      const docs = ((snapshot as unknown as { docs?: CloudRecord[] }).docs || [])
-      const records = docs.map(normalizeRecord)
-      const next = sortRecords(records).slice(0, 100)
-      cacheRecords(next)
-      onChange(next)
-    },
-    onError: error => {
-      console.warn('云端记录监听已关闭', error)
-      onError?.(error)
+  let closed = false
+  const refresh = () => {
+    void fetchRecordsFromCloud(familyId)
+      .then(records => {
+        if (!closed) onChange(records)
+      })
+      .catch(error => {
+        if (!closed) onError?.(error)
+      })
+  }
+  const timer = setInterval(refresh, 15000)
+  refresh()
+
+  return {
+    close: () => {
+      closed = true
+      clearInterval(timer)
     }
-  })
-
-  return watcher
+  }
 }
 
 export function formatDateLabel (date: string) {

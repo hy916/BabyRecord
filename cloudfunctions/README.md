@@ -17,8 +17,19 @@
 - `family`
 - `records`
 - `reminders`
+- `speech-to-text`
 
-在微信开发者工具里打开项目后，右键 `cloudfunctions/family`、`cloudfunctions/records` 和 `cloudfunctions/reminders`，分别选择“上传并部署：云端安装依赖”。
+在微信开发者工具里打开项目后，右键 `cloudfunctions/family`、`cloudfunctions/records`、`cloudfunctions/reminders` 和 `cloudfunctions/speech-to-text`，分别选择“上传并部署：云端安装依赖”。
+
+## 语音识别
+
+`speech-to-text` 会按科大讯飞、百度、腾讯云的顺序尝试识别。至少配置其中一家服务商的环境变量；未配置的服务商会被自动跳过。
+
+- 科大讯飞：`XFYUN_APP_ID`、`XFYUN_API_KEY`、`XFYUN_SECRET_KEY`
+- 百度：`BAIDU_API_KEY`、`BAIDU_SECRET_KEY`
+- 腾讯云：`TENCENT_SECRET_ID`、`TENCENT_SECRET_KEY`
+
+请在真机测试录音。开发者工具生成的音频格式与移动端不同，客户端会直接提示改用真机。云函数日志会记录请求号、音频格式、大小、耗时和失败服务商，不记录音频内容，可据此排查配置或格式问题。
 
 ## 订阅消息提醒
 
@@ -64,13 +75,13 @@
 
 前端保存记录、创建家庭、加入家庭都通过云函数执行，云函数会用当前用户 `OPENID` 校验家庭成员身份。
 
-实时刷新依赖小程序端对 `records` 集合调用 `watch()`，因此 `records` 集合需要允许小程序端读取。开发阶段可将 `records` 设置为“所有用户可读，仅云函数写入”；生产环境建议改为自定义安全规则，只允许家庭成员读取对应 `familyId` 的记录。
+记录读取、轮询刷新和语音识别均通过云函数执行，云函数会用当前用户 `OPENID` 校验家庭成员身份。`records` 不再需要向小程序端开放读取权限；生产环境建议所有集合都保持客户端不可读写，仅允许云函数访问。
 
 `families`、`family_members`、`invites`、`reminder_settings`、`reminder_logs`、`user_preferences` 可以保持客户端不可写，业务读写都走云函数。
 
 ## 上线前检查
 
-- 先部署 `family`，再部署 `records` 和 `reminders`。
+- 先部署 `family`，再部署 `records`、`reminders` 和 `speech-to-text`。
 - 确认云环境 ID 与 `src/utils/cloud.ts` 中的 `cloudEnvId` 一致。
 - 真机打开小程序，先填写宝宝信息，确认 `families` 与 `family_members` 出现数据。
 - 保存一条记录，确认 `records` 出现数据，首页和报表页能刷新。

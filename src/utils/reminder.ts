@@ -26,7 +26,10 @@ export function createDefaultReminderSettings (): ReminderSettings {
       sleep: true,
       pump: false,
       food: false,
-      temperature: false
+      temperature: false,
+      medicine: false,
+      vaccine: false,
+      illness: false
     }
   }
 }

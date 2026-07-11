@@ -32,7 +32,10 @@ export const recordIcons: Record<RecordType, string> = {
   sleep: iconSleep,
   pump: iconPump,
   food: iconFood,
-  temperature: iconTemperature
+  temperature: iconTemperature,
+  medicine: iconReminder,
+  vaccine: iconData,
+  illness: iconTemperature
 }
 
 export function iconForRecordType (type: RecordType) {

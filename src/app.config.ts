@@ -7,6 +7,9 @@ export default defineAppConfig({
     'pages/pump/index',
     'pages/food/index',
     'pages/temperature/index',
+    'pages/medicine/index',
+    'pages/vaccine/index',
+    'pages/illness/index',
     'pages/report/index'
   ],
   window: {
