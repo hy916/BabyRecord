@@ -7,7 +7,6 @@ import './app.scss'
 function App({ children }: PropsWithChildren<any>) {
   useLaunch(() => {
     initCloud()
-    console.log('App launched.')
   })
 
   // children 是将要会渲染的页面

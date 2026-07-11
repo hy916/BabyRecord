@@ -214,6 +214,27 @@ export async function deleteRecord (id: string) {
   return true
 }
 
+export async function removeAllRecordsForFamily (familyId?: string) {
+  const targetFamilyId = familyId || getCurrentCloudFamilyId()
+  if (!targetFamilyId || !initCloud()) {
+    cacheRecords([])
+    return false
+  }
+
+  try {
+    await callCloudFunction('records', {
+      action: 'removeAllForFamily',
+      familyId: targetFamilyId
+    })
+    cacheRecords([])
+    return true
+  } catch (error) {
+    console.warn('清除云端记录失败，已清除本地缓存', error)
+    cacheRecords([])
+    return false
+  }
+}
+
 export async function fetchRecordsFromCloud (familyId?: string) {
   if (!familyId || !initCloud()) return getRecords()
 

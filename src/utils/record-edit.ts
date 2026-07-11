@@ -1,6 +1,8 @@
 import Taro from '@tarojs/taro'
 import { BabyRecord, RecordType, deleteRecord, getRecords } from './records'
 
+export const lastMutatedRecordStorageKey = 'baby-last-mutated-record-id'
+
 export const recordTypeLabels: Record<RecordType, string> = {
   feed: '喂奶',
   diaper: '尿布',
@@ -36,7 +38,12 @@ export function routeForRecordEdit (record: BabyRecord) {
   return `${pathByType[record.type]}?${query}`
 }
 
-export function backAfterMutation () {
+export function markRecordMutation (recordId?: string) {
+  if (recordId) Taro.setStorageSync(lastMutatedRecordStorageKey, recordId)
+}
+
+export function backAfterMutation (recordId?: string) {
+  markRecordMutation(recordId)
   setTimeout(() => Taro.navigateBack(), 500)
 }
 

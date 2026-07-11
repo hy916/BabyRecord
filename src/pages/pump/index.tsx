@@ -25,9 +25,9 @@ export default function PumpPage () {
   const [note, setNote] = useState(editingRecord?.note || '')
   const isEditing = Boolean(editingRecord)
   const save = async () => {
-    const leftMl = Number.parseFloat(left) || 0
-    const rightMl = Number.parseFloat(right) || 0
-    if (leftMl + rightMl <= 0) {
+    const nextLeftMl = Number.parseFloat(left) || 0
+    const nextRightMl = Number.parseFloat(right) || 0
+    if (nextLeftMl + nextRightMl <= 0) {
       Taro.showToast({ title: '请至少填写一侧奶量', icon: 'none' })
       return
     }
@@ -35,20 +35,21 @@ export default function PumpPage () {
       type: 'pump' as const,
       icon: '🍼',
       title: '吸奶',
-      detail: `左 ${leftMl} mL · 右 ${rightMl} mL`,
+      detail: `左 ${nextLeftMl} mL · 右 ${nextRightMl} mL`,
       date: time.date,
       time: time.time,
-      meta: { leftMl, rightMl, totalMl: leftMl + rightMl },
+      meta: { leftMl: nextLeftMl, rightMl: nextRightMl, totalMl: nextLeftMl + nextRightMl },
       note
     }
+    const saved = editingRecord
+      ? await updateRecord(editingRecord.id, nextRecord)
+      : await saveRecord(nextRecord)
     if (editingRecord) {
-      await updateRecord(editingRecord.id, nextRecord)
       Taro.showToast({ title: '已更新', icon: 'success' })
     } else {
-      await saveRecord(nextRecord)
       Taro.showToast({ title: '已保存', icon: 'success' })
     }
-    backAfterMutation()
+    backAfterMutation(saved?.id)
   }
 
   return (

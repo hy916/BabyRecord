@@ -1,8 +1,12 @@
 import Taro from '@tarojs/taro'
+import { callCloudFunction, initCloud } from './cloud'
+import { familyStorageKey, type FamilyInfo } from './family'
 import { RecordType } from './records'
 
 export const reminderStorageKey = 'baby-reminder-settings'
-export const feedingReminderTemplateId = 'Xp1-dElxNG-SH_86m8Er-Jj11lrlCtZhF6wZnXtT_9E'
+export const reminderTemplateId = typeof RECORD_REMINDER_TEMPLATE_ID === 'string'
+  ? RECORD_REMINDER_TEMPLATE_ID
+  : ''
 
 export type ReminderSettings = {
   enabled: boolean
@@ -48,21 +52,63 @@ export function saveReminderSettings (settings: ReminderSettings) {
   Taro.setStorageSync(reminderStorageKey, normalizeReminderSettings(settings))
 }
 
-export async function requestFeedingReminderSubscription () {
+export async function syncReminderSettingsToCloud (familyId: string, settings: ReminderSettings) {
+  if (!familyId || !initCloud()) return false
+
+  try {
+    await callCloudFunction('family', {
+      action: 'updateReminderSettings',
+      familyId,
+      settings: normalizeReminderSettings(settings),
+      templateId: reminderTemplateId
+    })
+    return true
+  } catch (error) {
+    console.warn('同步云端提醒设置失败', error)
+    return false
+  }
+}
+
+export async function clearCloudReminderSettings (familyId: string) {
+  if (!familyId || !initCloud()) return false
+
+  try {
+    await callCloudFunction('family', {
+      action: 'clearReminderSettings',
+      familyId
+    })
+    return true
+  } catch (error) {
+    console.warn('清除云端提醒设置失败', error)
+    return false
+  }
+}
+
+export async function requestReminderSubscription () {
+  if (!reminderTemplateId) {
+    Taro.showModal({
+      title: '缺少订阅消息模板',
+      content: '请先在微信公众平台配置记录提醒订阅消息模板，并将模板 ID 写入 TARO_APP_RECORD_REMINDER_TEMPLATE_ID。',
+      showCancel: false,
+      confirmColor: '#f75b9c'
+    })
+    return false
+  }
+
   try {
     const result = await Taro.requestSubscribeMessage({
-      tmplIds: [feedingReminderTemplateId]
+      tmplIds: [reminderTemplateId]
     } as unknown as Parameters<typeof Taro.requestSubscribeMessage>[0])
-    return result[feedingReminderTemplateId] === 'accept'
+    return result[reminderTemplateId] === 'accept'
   } catch (error) {
-    console.warn('喂养提醒订阅授权失败', error)
+    console.warn('记录提醒订阅授权失败', error)
     Taro.showToast({ title: '订阅授权未完成', icon: 'none' })
     return false
   }
 }
 
 export async function enableFeedingReminderSubscription () {
-  const accepted = await requestFeedingReminderSubscription()
+  const accepted = await requestReminderSubscription()
   if (!accepted) return false
 
   const current = getReminderSettings()
@@ -76,5 +122,9 @@ export async function enableFeedingReminderSubscription () {
     }
   })
   saveReminderSettings(next)
+  const family = Taro.getStorageSync<FamilyInfo>(familyStorageKey)
+  if (family?.cloudReady && family.id) {
+    void syncReminderSettingsToCloud(family.id, next)
+  }
   return true
 }

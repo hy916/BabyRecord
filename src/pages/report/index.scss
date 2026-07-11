@@ -45,6 +45,32 @@
   background: #fff;
 }
 
+.report-range-tabs {
+  height: 62rpx;
+  margin-bottom: 22rpx;
+  padding: 6rpx;
+  border-radius: 16rpx;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  background: #eeeeef;
+}
+
+.report-range-tab {
+  border-radius: 12rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #777;
+  font-size: 25rpx;
+  font-weight: 800;
+}
+
+.report-range-tab--active {
+  background: #fff;
+  color: #e64e94;
+  box-shadow: 0 3rpx 10rpx rgba(36, 48, 64, 0.08);
+}
+
 .metric-tabs {
   height: 78rpx;
   border-radius: 10rpx;
@@ -131,6 +157,25 @@
   background: linear-gradient(180deg, #2e9be8, #2168ff);
 }
 
+.bars--dense .bar {
+  width: 18rpx;
+  border-radius: 8rpx 8rpx 0 0;
+}
+
+.chart-empty {
+  position: absolute;
+  top: 112rpx;
+  right: 122rpx;
+  left: 18rpx;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #b0b0b0;
+  font-size: 26rpx;
+  font-weight: 700;
+}
+
 .axis-labels {
   position: absolute;
   top: -11rpx;
@@ -155,11 +200,14 @@
 .x-axis {
   height: 52rpx;
   display: grid;
-  grid-template-columns: repeat(7, 1fr);
   align-items: center;
   color: #6b6b6b;
   font-size: 25rpx;
   text-align: center;
+}
+
+.x-axis--dense {
+  font-size: 20rpx;
 }
 
 .range-track {

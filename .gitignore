@@ -43,3 +43,9 @@ Thumbs.db
 
 # Workspace / temp
 work/
+
+# Python virtual environment
+.venv/
+
+# WorkBuddy
+.workbuddy/

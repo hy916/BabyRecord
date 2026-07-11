@@ -48,7 +48,7 @@ export default function DiaperPage () {
   const statusLabel = status === 'pee' ? '小便' : status === 'stool' ? '大便' : '小便+大便'
   const isEditing = Boolean(editingRecord)
   const save = async () => {
-    const detail = [
+    const diaperDetail = [
       statusLabel,
       showPee ? `尿色${peeColor}` : '',
       showStool ? `${stoolTag} · ${stoolColor}` : ''
@@ -57,20 +57,21 @@ export default function DiaperPage () {
       type: 'diaper' as const,
       icon: '🩲',
       title: '换尿布',
-      detail,
+      detail: diaperDetail,
       date: time.date,
       time: time.time,
       meta: { diaperStatus: status, peeColor, stoolTag, stoolColor },
       note
     }
+    const saved = editingRecord
+      ? await updateRecord(editingRecord.id, nextRecord)
+      : await saveRecord(nextRecord)
     if (editingRecord) {
-      await updateRecord(editingRecord.id, nextRecord)
       Taro.showToast({ title: '已更新', icon: 'success' })
     } else {
-      await saveRecord(nextRecord)
       Taro.showToast({ title: '已保存', icon: 'success' })
     }
-    backAfterMutation()
+    backAfterMutation(saved?.id)
   }
 
   return (

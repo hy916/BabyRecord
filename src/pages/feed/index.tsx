@@ -96,14 +96,15 @@ export default function FeedPage () {
         : { feedKind: active, amountMl: Number.parseFloat(milk) || 0 },
       note
     }
+    const saved = editingRecord
+      ? await updateRecord(editingRecord.id, nextRecord)
+      : await saveRecord(nextRecord)
     if (editingRecord) {
-      await updateRecord(editingRecord.id, nextRecord)
       Taro.showToast({ title: '已更新', icon: 'success' })
     } else {
-      await saveRecord(nextRecord)
       Taro.showToast({ title: '已保存', icon: 'success' })
     }
-    backAfterMutation()
+    backAfterMutation(saved?.id)
   }
   const totalSeconds = leftSeconds + rightSeconds
   const toggleSide = (side: 'left' | 'right') => {

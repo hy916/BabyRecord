@@ -9,6 +9,7 @@ const db = cloud.database()
 const families = db.collection('families')
 const members = db.collection('family_members')
 const invites = db.collection('invites')
+const reminderSettings = db.collection('reminder_settings')
 
 function randomToken () {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
@@ -169,6 +170,36 @@ async function joinFamily (event, openid) {
   return buildFamily(familyId, openid)
 }
 
+async function updateReminderSettings (event, openid) {
+  await assertFamilyMember(event.familyId, openid)
+  const now = Date.now()
+  const settings = event.settings || {}
+  const data = {
+    familyId: event.familyId,
+    openid,
+    enabled: Boolean(settings.enabled),
+    time: settings.time || '20:00',
+    items: settings.items || {},
+    subscribeAccepted: Boolean(settings.subscribeAccepted),
+    templateId: event.templateId || '',
+    updatedAt: now
+  }
+  const existed = await reminderSettings.where({ familyId: event.familyId, openid }).limit(1).get()
+  if (existed.data.length > 0) {
+    await reminderSettings.doc(existed.data[0]._id).update({ data })
+  } else {
+    await reminderSettings.add({ data: { ...data, createdAt: now } })
+  }
+  return { ok: true }
+}
+
+async function clearReminderSettings (event, openid) {
+  await assertFamilyMember(event.familyId, openid)
+  const existed = await reminderSettings.where({ familyId: event.familyId, openid }).get()
+  await Promise.all(existed.data.map(item => reminderSettings.doc(item._id).remove()))
+  return { ok: true }
+}
+
 exports.main = async (event) => {
   const { OPENID } = cloud.getWXContext()
   assertOpenid(OPENID)
@@ -179,6 +210,8 @@ exports.main = async (event) => {
   if (action === 'updateMyRole') return { family: await updateMyRole(event, OPENID) }
   if (action === 'createInvite') return createInvite(event, OPENID)
   if (action === 'joinFamily') return { family: await joinFamily(event, OPENID) }
+  if (action === 'updateReminderSettings') return updateReminderSettings(event, OPENID)
+  if (action === 'clearReminderSettings') return clearReminderSettings(event, OPENID)
 
   throw new Error(`未知家庭操作：${action}`)
 }

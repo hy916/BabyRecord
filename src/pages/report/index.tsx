@@ -11,6 +11,7 @@ type FeedMetric = 'feedCount' | 'feedAmount' | 'breastTime'
 type SleepMetric = 'sleepDuration' | 'sleepCount'
 type FeedFilter = 'all' | 'breast' | 'bottle' | 'formula'
 type DiaperFilter = 'all' | 'pee' | 'stool' | 'both' | 'dry'
+type ReportRange = 7 | 30
 
 type ChartPoint = {
   key: string
@@ -50,6 +51,11 @@ const diaperFilters: Array<{ key: DiaperFilter, label: string, color: string }> 
   { key: 'dry', label: '干爽', color: '#49ad54' }
 ]
 
+const reportRanges: Array<{ key: ReportRange, label: string }> = [
+  { key: 7, label: '近7天' },
+  { key: 30, label: '近30天' }
+]
+
 function parseLocalDate (date: string) {
   const [year, month, day] = date.split('-').map(Number)
   return new Date(year, month - 1, day)
@@ -59,13 +65,19 @@ function dateKey (date: Date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
-function recentDays () {
+function recentDays (range: ReportRange) {
   const today = parseLocalDate(todayValue())
-  return Array.from({ length: 7 }, (_, index) => {
+  return Array.from({ length: range }, (_, index) => {
     const date = new Date(today)
-    date.setDate(today.getDate() - (6 - index))
+    date.setDate(today.getDate() - (range - 1 - index))
     const key = dateKey(date)
-    const label = index === 6 ? '今天' : index === 5 ? '昨天' : `${date.getMonth() + 1}.${date.getDate()}`
+    const label = index === range - 1
+      ? '今天'
+      : index === range - 2
+        ? '昨天'
+        : range === 30 && index % 5 !== 0
+          ? ''
+          : `${date.getMonth() + 1}.${date.getDate()}`
     return { key, label }
   })
 }
@@ -164,6 +176,7 @@ export default function ReportPage () {
   const [sleepMetric, setSleepMetric] = useState<SleepMetric>('sleepDuration')
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('all')
   const [diaperFilter, setDiaperFilter] = useState<DiaperFilter>('all')
+  const [reportRange, setReportRange] = useState<ReportRange>(7)
   const cachedFamily = getCachedFamily()
   const familyId = cachedFamily?.cloudReady ? cachedFamily.id : ''
 
@@ -185,7 +198,7 @@ export default function ReportPage () {
   const sleepRecords = records.filter(record => record.type === 'sleep')
   const diaperRecords = records.filter(record => record.type === 'diaper' && matchDiaperFilter(record, diaperFilter))
   const activeRecords = category === 'feed' ? feedRecords : category === 'sleep' ? sleepRecords : diaperRecords
-  const days = recentDays()
+  const days = recentDays(reportRange)
   const chartUnit = category === 'feed'
     ? feedMetric === 'feedCount' ? '次' : feedMetric === 'feedAmount' ? 'mL' : '分钟'
     : category === 'sleep'
@@ -203,7 +216,10 @@ export default function ReportPage () {
 
   const maxValue = yAxisMax(points.map(point => point.value), chartUnit)
   const labels = axisLabels(maxValue, chartUnit)
-  const groupedRecords = activeRecords.slice(0, 20).reduce<Array<{ date: string, items: BabyRecord[] }>>((groups, record) => {
+  const hasChartData = points.some(point => point.value > 0)
+  const dayKeys = days.map(day => day.key)
+  const periodRecords = activeRecords.filter(record => dayKeys.includes(record.date))
+  const groupedRecords = periodRecords.slice(0, 20).reduce<Array<{ date: string, items: BabyRecord[] }>>((groups, record) => {
     const group = groups.find(item => item.date === record.date)
     if (group) {
       group.items.push(record)
@@ -242,6 +258,18 @@ export default function ReportPage () {
       </View>
 
       <View className='report-content'>
+        <View className='report-range-tabs'>
+          {reportRanges.map(item => (
+            <View
+              key={item.key}
+              className={`report-range-tab ${reportRange === item.key ? 'report-range-tab--active' : ''}`}
+              onClick={() => setReportRange(item.key)}
+            >
+              {item.label}
+            </View>
+          ))}
+        </View>
+
         {category === 'feed' && (
           <View className='metric-tabs metric-tabs--three'>
             {feedMetrics.map(item => (
@@ -275,7 +303,7 @@ export default function ReportPage () {
             <View className='grid-lines'>
               {labels.map(label => <View className='grid-line' key={label} />)}
             </View>
-            <View className='bars'>
+            <View className={`bars ${reportRange === 30 ? 'bars--dense' : ''}`} style={{ gridTemplateColumns: `repeat(${points.length}, 1fr)` }}>
               {points.map(point => (
                 <View className='bar-slot' key={point.key}>
                   <View
@@ -290,7 +318,12 @@ export default function ReportPage () {
             {labels.map(label => <Text key={label}>{label}</Text>)}
           </View>
           <Text className='axis-unit'>{chartUnit}</Text>
-          <View className='x-axis'>
+          {!hasChartData ? (
+            <View className='chart-empty'>
+              <Text>暂无统计数据</Text>
+            </View>
+          ) : null}
+          <View className={`x-axis ${reportRange === 30 ? 'x-axis--dense' : ''}`} style={{ gridTemplateColumns: `repeat(${points.length}, 1fr)` }}>
             {points.map(point => <Text key={point.key}>{point.label}</Text>)}
           </View>
           <View className='range-track'>
