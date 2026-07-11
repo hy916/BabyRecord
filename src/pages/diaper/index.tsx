@@ -31,9 +31,10 @@ export default function DiaperPage () {
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'diaper')
   const detail = editingRecord?.detail || ''
+  const voiceStatus = !editingRecord ? (router.params.status as string | undefined) : undefined
   const initialStatus = editingRecord
     ? String(editingRecord.meta?.diaperStatus || (detail.includes('小便+大便') ? 'both' : detail.includes('大便') ? 'stool' : 'pee'))
-    : 'both'
+    : (voiceStatus || 'both')
   const initialPeeColor = String(editingRecord?.meta?.peeColor || detail.match(/尿色([^ ·]+)/)?.[1] || '正常')
   const initialStoolTag = String(editingRecord?.meta?.stoolTag || stoolTags.find(tag => detail.includes(tag)) || '膏状')
   const initialStoolColor = String(editingRecord?.meta?.stoolColor || stoolColors.find(([, color]) => detail.includes(color))?.[1] || '黄色')

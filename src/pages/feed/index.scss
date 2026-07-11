@@ -5,10 +5,16 @@
 .feed-reminder-card {
   min-height: 112rpx;
   margin-top: 24rpx;
-  padding: 0 28rpx;
+  padding: 0 24rpx 0 28rpx;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 16rpx;
+}
+
+.feed-reminder-main {
+  flex: 1;
+  min-width: 0;
 }
 
 .feed-reminder-title {
@@ -21,8 +27,31 @@
 .feed-reminder-desc {
   display: block;
   margin-top: 8rpx;
+  overflow: hidden;
   color: #9b9b9b;
   font-size: 24rpx;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feed-reminder-time {
+  min-width: 132rpx;
+  height: 58rpx;
+  padding: 0 18rpx;
+  border-radius: 29rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #fff6fb;
+  color: #f75b9c;
+  font-size: 25rpx;
+  font-weight: 800;
+}
+
+.feed-reminder-time-arrow {
+  margin-left: 8rpx;
+  color: #c9a2b7;
+  font-weight: 700;
 }
 
 .feed-reminder-action {
@@ -52,22 +81,23 @@
 }
 
 .timer-mode {
-  height: 92rpx;
+  height: 78rpx;
   margin-top: 27rpx;
   padding: 7rpx;
-  border-radius: 13rpx;
+  border-radius: 16rpx;
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  background: #f7f7f7;
+  background: #f2f2f3;
 }
 
 .timer-mode-item {
-  border-radius: 10rpx;
+  height: 64rpx;
+  border-radius: 12rpx;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #6c6c6c;
-  font-size: 31rpx;
+  color: #8f8f8f;
+  font-size: 29rpx;
   font-weight: 700;
 }
 
@@ -104,13 +134,15 @@
 
 .breast-timers {
   margin-top: 45rpx;
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: 1fr 86rpx 1fr;
+  align-items: center;
+  gap: 18rpx;
 }
 
 .breast-circle {
-  width: 245rpx;
-  height: 245rpx;
+  width: 218rpx;
+  height: 218rpx;
   border: 2rpx dotted #d7d7d7;
   border-radius: 50%;
   display: flex;
@@ -134,7 +166,7 @@
 }
 
 .play {
-  margin: 29rpx 0 25rpx;
+  margin: 22rpx 0 20rpx;
   color: #e74391;
   font-size: 48rpx;
   line-height: 39rpx;
@@ -146,24 +178,22 @@
   font-weight: 800;
 }
 
-.timer-actions {
-  margin-top: 32rpx;
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 18rpx;
-}
-
-.timer-action {
+.timer-reset-center {
+  width: 86rpx;
   height: 68rpx;
+  align-self: center;
+  justify-self: center;
+  margin: auto;
   border: 1rpx solid #efefef;
-  border-radius: 14rpx;
+  border-radius: 34rpx;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #fbfbfb;
-  color: #666;
-  font-size: 27rpx;
+  background: #fff6fb;
+  color: #e74391;
+  font-size: 25rpx;
   font-weight: 700;
+  box-shadow: 0 8rpx 18rpx rgba(231, 67, 137, 0.08);
 }
 
 .manual-panel {

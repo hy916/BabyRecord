@@ -1,81 +1,80 @@
 .report-page {
   min-height: 100vh;
-  background: #fff;
+  background: #f7f7f8;
+  background-image: linear-gradient(#fff 0 174rpx, #f7f7f8 174rpx);
 }
 
 .report-tabs {
   position: relative;
-  height: 108rpx;
-  border-bottom: 1rpx solid #e5e5e5;
+  height: 78rpx;
+  margin: 12rpx 24rpx 0;
+  padding: 7rpx;
+  border-radius: 16rpx;
   display: flex;
   align-items: center;
-  background: #fff;
-  box-shadow: 0 4rpx 10rpx rgba(0, 0, 0, 0.03);
+  background: #f2f2f3;
 }
 
 .report-tab-line {
   position: absolute;
-  bottom: 10rpx;
-  left: 0;
-  height: 3rpx;
+  top: 7rpx;
+  bottom: 7rpx;
+  left: 7rpx;
+  border-radius: 12rpx;
+  background: #fff;
+  box-shadow: 0 4rpx 12rpx rgba(0, 0, 0, 0.05);
   transition: transform 0.22s ease;
   pointer-events: none;
 }
 
 .report-tab-line::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  width: 34rpx;
-  height: 3rpx;
-  border-radius: 2rpx;
-  background: #e64e94;
-  transform: translateX(-50%);
+  content: none;
 }
 
 .report-tab {
   position: relative;
   z-index: 1;
   flex: 1;
-  height: 100%;
+  height: 64rpx;
+  border-radius: 12rpx;
   display: flex;
   align-items: center;
   justify-content: center;
   color: #9d9d9d;
-  font-size: 33rpx;
-  font-weight: 800;
+  font-size: 29rpx;
+  font-weight: 700;
   transition: color 0.18s ease, transform 0.18s ease;
 }
 
 .report-tab--active {
-  color: #1d1d1f;
+  color: #e74391;
   transform: scale(1.02);
 }
 
 .report-content {
-  padding: 28rpx 24rpx 70rpx;
-  background: #fff;
+  padding: 24rpx 24rpx 70rpx;
+  background: transparent;
 }
 
 .report-range-tabs {
   position: relative;
-  height: 62rpx;
+  height: 78rpx;
   margin-bottom: 22rpx;
-  padding: 6rpx;
+  padding: 7rpx;
   border-radius: 16rpx;
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  background: #eeeeef;
+  background: #f2f2f3;
 }
 
 .report-range-indicator {
   position: absolute;
-  top: 6rpx;
-  bottom: 6rpx;
-  left: 6rpx;
+  top: 7rpx;
+  bottom: 7rpx;
+  left: 7rpx;
   border-radius: 12rpx;
   background: #fff;
-  box-shadow: 0 3rpx 10rpx rgba(36, 48, 64, 0.08);
+  box-shadow: 0 4rpx 12rpx rgba(0, 0, 0, 0.05);
   transition: transform 0.22s ease;
   pointer-events: none;
 }
@@ -83,40 +82,41 @@
 .report-range-tab {
   position: relative;
   z-index: 1;
+  height: 64rpx;
   border-radius: 12rpx;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #777;
-  font-size: 25rpx;
-  font-weight: 800;
+  color: #8f8f8f;
+  font-size: 29rpx;
+  font-weight: 700;
   transition: color 0.18s ease, transform 0.18s ease;
 }
 
 .report-range-tab--active {
-  color: #e64e94;
+  color: #e74391;
   transform: scale(1.02);
 }
 
 .metric-tabs {
   position: relative;
   height: 78rpx;
-  border-radius: 10rpx;
+  padding: 7rpx;
+  border-radius: 16rpx;
   display: grid;
   gap: 0;
   overflow: hidden;
-  background: #f1f1f1;
-  box-shadow: inset 0 0 0 1rpx #eeeeee;
+  background: #f2f2f3;
 }
 
 .metric-indicator {
   position: absolute;
-  top: 6rpx;
-  bottom: 6rpx;
-  left: 6rpx;
-  border-radius: 8rpx;
+  top: 7rpx;
+  bottom: 7rpx;
+  left: 7rpx;
+  border-radius: 12rpx;
   background: #fff;
-  box-shadow: 0 2rpx 8rpx rgba(0, 0, 0, 0.06);
+  box-shadow: 0 4rpx 12rpx rgba(0, 0, 0, 0.05);
   transition: transform 0.22s ease;
   pointer-events: none;
 }
@@ -132,17 +132,19 @@
 .metric-tab {
   position: relative;
   z-index: 1;
+  height: 64rpx;
+  border-radius: 12rpx;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #666;
-  font-size: 28rpx;
-  font-weight: 800;
+  color: #8f8f8f;
+  font-size: 29rpx;
+  font-weight: 700;
   transition: color 0.18s ease, transform 0.18s ease;
 }
 
 .metric-tab--active {
-  color: #1f1f1f;
+  color: #e74391;
   transform: scale(1.02);
 }
 
@@ -340,9 +342,10 @@
 }
 
 .record-card {
-  min-height: 124rpx;
+  box-sizing: border-box;
+  height: 128rpx;
   margin-top: 35rpx;
-  padding: 0 52rpx 0 38rpx;
+  padding: 0 24rpx 0 18rpx;
   border-radius: 30rpx;
   display: flex;
   align-items: center;
@@ -351,26 +354,28 @@
 }
 
 .record-icon {
-  width: 78rpx;
-  height: 78rpx;
-  margin-right: 10rpx;
+  width: 86rpx;
+  height: 86rpx;
+  margin-right: 12rpx;
   display: block;
 }
 
 .record-main {
   flex: 1;
   min-width: 0;
+  max-height: 92rpx;
+  padding-right: 16rpx;
+  overflow: hidden;
 }
 
 .record-line {
   display: block;
+  max-height: 76rpx;
   overflow: hidden;
   color: #263241;
-  font-size: 30rpx;
+  font-size: 28rpx;
   font-weight: 800;
-  line-height: 42rpx;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 38rpx;
 }
 
 .record-note {
@@ -386,20 +391,29 @@
 
 .record-author {
   display: block;
-  margin-top: 7rpx;
+  max-width: 136rpx;
+  margin-top: 8rpx;
   overflow: hidden;
   color: #ef5a9d;
-  font-size: 23rpx;
+  font-size: 20rpx;
   font-weight: 700;
-  line-height: 31rpx;
+  line-height: 28rpx;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.record-meta {
+  width: 138rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+}
+
 .record-time {
-  margin-left: 24rpx;
   color: #98a1af;
   font-size: 31rpx;
+  line-height: 38rpx;
 }
 
 .empty-report {

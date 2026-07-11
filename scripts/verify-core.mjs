@@ -6,7 +6,7 @@ const root = process.cwd()
 const iconsDir = join(root, 'src/assets/icons')
 const cloudDir = join(root, 'cloudfunctions')
 const requiredCloudFunctions = ['family', 'records', 'reminders']
-const requiredCollections = ['families', 'family_members', 'invites', 'records', 'reminder_settings', 'reminder_logs']
+const requiredCollections = ['families', 'family_members', 'invites', 'records', 'reminder_settings', 'reminder_logs', 'user_preferences']
 
 assert.ok(existsSync(iconsDir), '缺少图标目录 src/assets/icons')
 const iconFiles = readdirSync(iconsDir).filter(file => /\.(webp|png|jpg|jpeg)$/i.test(file))

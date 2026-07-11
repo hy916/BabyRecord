@@ -17,8 +17,10 @@ export default function PumpPage () {
   const router = useRouter()
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'pump')
-  const leftMl = Number(editingRecord?.meta?.leftMl || editingRecord?.detail.match(/左\s*(\d+(?:\.\d+)?)\s*mL/)?.[1] || 0)
-  const rightMl = Number(editingRecord?.meta?.rightMl || editingRecord?.detail.match(/右\s*(\d+(?:\.\d+)?)\s*mL/)?.[1] || 0)
+  const voiceLeftMl = !editingRecord ? Number(router.params.leftMl || 0) : 0
+  const voiceRightMl = !editingRecord ? Number(router.params.rightMl || 0) : 0
+  const leftMl = Number(editingRecord?.meta?.leftMl || editingRecord?.detail.match(/左\s*(\d+(?:\.\d+)?)\s*mL/)?.[1] || voiceLeftMl || 0)
+  const rightMl = Number(editingRecord?.meta?.rightMl || editingRecord?.detail.match(/右\s*(\d+(?:\.\d+)?)\s*mL/)?.[1] || voiceRightMl || 0)
   const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : nowDateTime())
   const [left, setLeft] = useState(leftMl > 0 ? `${leftMl} mL` : '请选择奶量')
   const [right, setRight] = useState(rightMl > 0 ? `${rightMl} mL` : '请选择奶量')

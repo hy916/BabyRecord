@@ -21,10 +21,11 @@ export default function TemperaturePage () {
   const router = useRouter()
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'temperature')
+  const voiceParams = !editingRecord ? router.params : {}
   const initialTemperature = editingRecord?.meta?.temperature
     ? `${editingRecord.meta.temperature}°C`
-    : editingRecord?.detail.match(/\d+(?:\.\d+)?°C/)?.[0] || '36.5°C'
-  const initialPart = String(editingRecord?.meta?.part || parts.find(item => editingRecord?.detail.includes(item)) || '腋下')
+    : editingRecord?.detail.match(/\d+(?:\.\d+)?°C/)?.[0] || (voiceParams.temperature ? `${voiceParams.temperature}°C` : '36.5°C')
+  const initialPart = String(editingRecord?.meta?.part || parts.find(item => editingRecord?.detail.includes(item)) || voiceParams.part || '腋下')
   const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : nowDateTime())
   const [part, setPart] = useState(initialPart)
   const [temperature, setTemperature] = useState(initialTemperature)

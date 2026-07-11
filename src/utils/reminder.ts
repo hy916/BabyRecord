@@ -88,7 +88,7 @@ export async function requestReminderSubscription () {
   if (!reminderTemplateId) {
     Taro.showModal({
       title: '缺少订阅消息模板',
-      content: '请先在微信公众平台配置记录提醒订阅消息模板，并将模板 ID 写入 TARO_APP_RECORD_REMINDER_TEMPLATE_ID。',
+      content: '请先在微信公众平台配置喂奶提醒订阅消息模板，或通过 TARO_APP_RECORD_REMINDER_TEMPLATE_ID 覆盖模板 ID。',
       showCancel: false,
       confirmColor: '#f75b9c'
     })
@@ -107,15 +107,13 @@ export async function requestReminderSubscription () {
   }
 }
 
-export async function enableFeedingReminderSubscription () {
-  const accepted = await requestReminderSubscription()
-  if (!accepted) return false
-
+export function saveFeedingReminderSettings (time: string, subscribeAccepted = true) {
   const current = getReminderSettings()
   const next = normalizeReminderSettings({
     ...current,
     enabled: true,
-    subscribeAccepted: true,
+    time: time || current.time,
+    subscribeAccepted,
     items: {
       ...current.items,
       feed: true
@@ -126,5 +124,13 @@ export async function enableFeedingReminderSubscription () {
   if (family?.cloudReady && family.id) {
     void syncReminderSettingsToCloud(family.id, next)
   }
+  return next
+}
+
+export async function enableFeedingReminderSubscription (time?: string) {
+  const accepted = await requestReminderSubscription()
+  if (!accepted) return false
+
+  saveFeedingReminderSettings(time || getReminderSettings().time, true)
   return true
 }

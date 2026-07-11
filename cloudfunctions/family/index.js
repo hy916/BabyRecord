@@ -66,17 +66,19 @@ async function buildFamily (familyId, openid) {
       name: member.openid === openid ? '我' : member.name || member.role || '家人',
       role: member.role || '家人',
       joinedAt: member.joinedAt || Date.now(),
-      isOwner: member.openid === openid
+      isOwner: member.openid === family.ownerOpenid,
+      isSelf: member.openid === openid
     }))
   }
 }
 
-async function createFamily (openid, babyName) {
+async function createFamily (openid, babyName, babyInfo = {}) {
   const now = Date.now()
   const familyCode = await generateUniqueFamilyCode()
   const familyResult = await families.add({
     data: {
       babyName: babyName || '',
+      babyInfo: babyInfo || {},
       familyCode,
       ownerOpenid: openid,
       createdAt: now,
@@ -100,17 +102,24 @@ async function createFamily (openid, babyName) {
 async function ensureFamily (event, openid) {
   const familyId = event.familyId
   if (familyId && await isFamilyMember(familyId, openid)) {
-    if (event.babyName) {
+    const familyResult = await families.doc(familyId).get()
+    const family = familyResult.data
+    if (family.ownerOpenid === openid && event.babyName) {
       await families.doc(familyId).update({
         data: {
           babyName: event.babyName,
+          babyInfo: event.babyInfo || family.babyInfo || {},
           updatedAt: Date.now()
         }
       })
     }
     return buildFamily(familyId, openid)
   }
-  return createFamily(openid, event.babyName)
+  if (familyId) {
+    const familyResult = await families.doc(familyId).get().catch(() => null)
+    if (familyResult?.data) throw new Error('你已被移出该家庭')
+  }
+  return createFamily(openid, event.babyName, event.babyInfo)
 }
 
 async function updateBaby (event, openid) {
@@ -118,6 +127,7 @@ async function updateBaby (event, openid) {
   await families.doc(event.familyId).update({
     data: {
       babyName: event.babyName || '',
+      babyInfo: event.babyInfo || {},
       updatedAt: Date.now()
     }
   })
@@ -136,6 +146,22 @@ async function updateMyRole (event, openid) {
       updatedAt: Date.now()
     }
   })
+  return buildFamily(event.familyId, openid)
+}
+
+async function removeFamilyMember (event, openid) {
+  const familyResult = await families.doc(event.familyId).get()
+  const family = familyResult.data
+  if (family.ownerOpenid !== openid) throw new Error('只有创建者可以移出成员')
+  if (!event.memberId) throw new Error('缺少成员信息')
+
+  const memberResult = await members.doc(event.memberId).get()
+  const member = memberResult.data
+  if (member.familyId !== event.familyId || member.openid === family.ownerOpenid) {
+    throw new Error('不能移出创建者')
+  }
+
+  await members.doc(event.memberId).remove()
   return buildFamily(event.familyId, openid)
 }
 
@@ -168,11 +194,10 @@ async function joinFamily (event, openid) {
       throw new Error('邀请已失效')
     }
     familyId = invite.familyId
-    role = invite.role || role
   }
 
   if (!familyId) {
-    return createFamily(openid, event.babyName)
+    return createFamily(openid, event.babyName, event.babyInfo)
   }
 
   const existed = await members.where({ familyId, openid }).limit(1).get()
@@ -290,6 +315,7 @@ exports.main = async (event) => {
   if (action === 'ensureFamily') return { family: await ensureFamily(event, OPENID) }
   if (action === 'updateBaby') return { family: await updateBaby(event, OPENID) }
   if (action === 'updateMyRole') return { family: await updateMyRole(event, OPENID) }
+  if (action === 'removeFamilyMember') return { family: await removeFamilyMember(event, OPENID) }
   if (action === 'createInvite') return createInvite(event, OPENID)
   if (action === 'joinFamily') return { family: await joinFamily(event, OPENID) }
   if (action === 'joinByFamilyCode') return { family: await joinByFamilyCode(event, OPENID) }

@@ -2,12 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Image, Input, Picker, Switch, Text, View } from '@tarojs/components'
 import Taro, { useDidShow, useLoad, useShareAppMessage } from '@tarojs/taro'
 import { babyStorageKey, isBabyInfoComplete } from '../../utils/baby'
-import { cacheFamily, createFamilyInvite, ensureCloudFamily, familyStorageKey, fetchCloudQuickActionOrder, joinFamilyByCode, joinFamilyByInvite, syncQuickActionOrderToCloud, updateCloudFamilyBaby, updateCloudFamilyMemberRole, type FamilyInfo } from '../../utils/family'
+import { cacheFamily, createFamilyInvite, ensureCloudFamily, familyStorageKey, fetchCloudQuickActionOrder, joinFamilyByCode, joinFamilyByInvite, removeCloudFamilyMember, syncQuickActionOrderToCloud, updateCloudFamilyBaby, updateCloudFamilyMemberRole, type FamilyBabyInfo, type FamilyInfo } from '../../utils/family'
 import { appIcons, iconForRecordType, recordIcons } from '../../utils/icons'
 import { lastMutatedRecordStorageKey, routeForRecordEdit } from '../../utils/record-edit'
 import { ReminderSettings, clearCloudReminderSettings, createDefaultReminderSettings, normalizeReminderSettings, reminderStorageKey, requestReminderSubscription, saveReminderSettings, syncReminderSettingsToCloud } from '../../utils/reminder'
 import { BabyRecord, RecordType, currentTimeValue, fetchRecordsFromCloud, getRecords, pad, recordsStorageKey, relativeRecordLabel, removeAllRecordsForFamily, watchFamilyRecords } from '../../utils/records'
 import { generateQrMatrix } from '../../utils/qrcode'
+import { type SpeechResult, type SpeechState } from '../../utils/speech'
+import { parseSpeechCommand, buildRouteFromSpeech } from '../../utils/speech-parser'
+import { Tabs, VoiceFab } from '../../components/ui'
 import './index.scss'
 
 type QuickAction = {
@@ -101,6 +104,11 @@ function createDefaultBaby (): BabyInfo {
   }
 }
 
+function toFamilyBabyInfo (baby: BabyInfo): FamilyBabyInfo {
+  const { caregiverRole, ...babyInfo } = baby
+  return babyInfo
+}
+
 function createId (prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
 }
@@ -118,7 +126,8 @@ function createDefaultFamily (babyName = ''): FamilyInfo {
         name: '我',
         role: '家人',
         joinedAt: createdAt,
-        isOwner: true
+        isOwner: true,
+        isSelf: true
       }
     ]
   }
@@ -333,16 +342,28 @@ function normalizeImportedFamily (value: unknown, babyName: string): FamilyInfo 
 
 export default function Index () {
   const [baby, setBaby] = useState<BabyInfo>(createDefaultBaby())
+  const [statusBarHeight, setStatusBarHeight] = useState(0)
+  const [navBarHeight, setNavBarHeight] = useState(44)
+  useEffect(() => {
+    const winInfo = Taro.getWindowInfo()
+    const statusBar = winInfo.statusBarHeight || 0
+    const menuButton = Taro.getMenuButtonBoundingClientRect?.()
+    if (menuButton) {
+      const navHeight = menuButton.height + (menuButton.top - statusBar) * 2
+      setNavBarHeight(Math.round(navHeight))
+    }
+    setStatusBarHeight(statusBar)
+  }, [])
   const [draft, setDraft] = useState<BabyInfo>(baby)
   const [family, setFamily] = useState<FamilyInfo>(() => createDefaultFamily(baby.name))
   const [familyCloudReady, setFamilyCloudReady] = useState(false)
-  const [invitedRoleIndex, setInvitedRoleIndex] = useState(0)
+  const [joinRoleIndex, setJoinRoleIndex] = useState(familyRoles.indexOf('其他家人'))
   const [inviteToken, setInviteToken] = useState('')
   const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(() => createDefaultReminderSettings())
   const [reminderDraft, setReminderDraft] = useState<ReminderSettings>(() => createDefaultReminderSettings())
   const [showEditor, setShowEditor] = useState(false)
+  const [editorTab, setEditorTab] = useState<'profile' | 'settings'>('profile')
   const [useCustomCaregiverRole, setUseCustomCaregiverRole] = useState(false)
-  const [showSettings, setShowSettings] = useState(false)
   const [showFamilyPanel, setShowFamilyPanel] = useState(false)
   const [familyTab, setFamilyTab] = useState(0)
   const [showReminderPanel, setShowReminderPanel] = useState(false)
@@ -355,6 +376,7 @@ export default function Index () {
   const [draggingQuickType, setDraggingQuickType] = useState<RecordType | null>(null)
   const [statsExpanded, setStatsExpanded] = useState(false)
   const [selectedRecordType, setSelectedRecordType] = useState<RecordType | null>(null)
+  const [voiceState, setVoiceState] = useState<SpeechState>('idle')
   const [statRange, setStatRange] = useState<StatRange>('today')
   const [highlightRecordId, setHighlightRecordId] = useState('')
   const [touchStartY, setTouchStartY] = useState(0)
@@ -364,6 +386,8 @@ export default function Index () {
   const suppressNextQuickClickRef = useRef(false)
   const familySyncVersionRef = useRef(0)
   const quickActionCloudSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const fabGestureRef = useRef(false)
 
   const collapseQuickPanel = () => {
     setQuickExpanded(false)
@@ -377,17 +401,48 @@ export default function Index () {
     cacheFamily(next)
   }
 
-  const syncFamilyToCloud = (targetFamily: FamilyInfo, babyName: string) => {
+  const clearRemovedFamilyData = () => {
+    familySyncVersionRef.current += 1
+    Taro.removeStorageSync(familyStorageKey)
+    Taro.removeStorageSync(babyStorageKey)
+    Taro.removeStorageSync(recordsStorageKey)
+    Taro.removeStorageSync(reminderStorageKey)
+
+    const nextBaby = createDefaultBaby()
+    const nextFamily = createDefaultFamily()
+    const nextReminder = createDefaultReminderSettings()
+    setBaby(nextBaby)
+    setDraft(nextBaby)
+    setRecords([])
+    setReminderSettings(nextReminder)
+    setReminderDraft(nextReminder)
+    setFamilyCloudReady(false)
+    saveFamily(nextFamily)
+    setEditorTab('profile')
+    setShowEditor(true)
+    Taro.showModal({
+      title: '已移出家庭',
+      content: '创建者已将你移出该家庭。本地的家庭、宝宝资料、记录和提醒已清除。',
+      showCancel: false,
+      confirmColor: '#f75b9c'
+    })
+  }
+
+  const syncFamilyToCloud = (targetFamily: FamilyInfo, babyName: string, babyInfo = toFamilyBabyInfo(baby)) => {
     const syncVersion = familySyncVersionRef.current + 1
     familySyncVersionRef.current = syncVersion
     setFamilyCloudReady(false)
 
-    void ensureCloudFamily(targetFamily, babyName).then(cloudFamily => {
-      if (familySyncVersionRef.current !== syncVersion) return
-      if (!cloudFamily) return
-      saveFamily(cloudFamily)
-      setFamilyCloudReady(true)
-    })
+    void ensureCloudFamily(targetFamily, babyName, babyInfo)
+      .then(cloudFamily => {
+        if (familySyncVersionRef.current !== syncVersion) return
+        if (!cloudFamily) return
+        saveFamily(cloudFamily)
+        setFamilyCloudReady(true)
+      })
+      .catch(error => {
+        if (String(error).includes('你已被移出该家庭')) clearRemovedFamilyData()
+      })
   }
 
   const ensureFamily = (babyName = baby.name) => {
@@ -413,14 +468,31 @@ export default function Index () {
   }
 
   const buildInvitePath = (targetFamily = family, token = inviteToken) => {
-    const role = familyRoles[invitedRoleIndex] || familyRoles[0]
     const params = [
       `inviteFamilyId=${encodeURIComponent(targetFamily.id)}`,
-      `babyName=${encodeURIComponent(baby.name)}`,
-      `role=${encodeURIComponent(role)}`
+      `babyName=${encodeURIComponent(baby.name)}`
     ]
     if (token) params.push(`inviteToken=${encodeURIComponent(token)}`)
     return `/pages/index/index?${params.join('&')}`
+  }
+
+  const applyJoinedFamily = (joinedFamily: FamilyInfo, fallbackBabyName = '') => {
+    const currentMember = joinedFamily.members.find(member => member.isSelf)
+    const sharedBaby = normalizeImportedBaby({
+      ...joinedFamily.babyInfo,
+      name: joinedFamily.babyInfo?.name || joinedFamily.babyName || fallbackBabyName
+    })
+    const savedBaby = Taro.getStorageSync<Partial<BabyInfo>>(babyStorageKey)
+    const nextBaby = {
+      ...sharedBaby,
+      caregiverRole: currentMember?.role || savedBaby.caregiverRole || ''
+    }
+
+    saveFamily(joinedFamily)
+    setFamilyCloudReady(true)
+    setBaby(nextBaby)
+    setDraft(nextBaby)
+    Taro.setStorageSync(babyStorageKey, nextBaby)
   }
 
   const acceptFamilyInvite = async (options: Record<string, string | undefined>) => {
@@ -429,12 +501,17 @@ export default function Index () {
     if (!inviteFamilyId && !token) return
 
     const invitedBabyName = decodeQueryValue(options.babyName)
-    const invitedRole = decodeQueryValue(options.role) || '家人'
-    const localBaby = Taro.getStorageSync<Partial<BabyInfo>>(babyStorageKey)
+    let role = '其他家人'
+    try {
+      const selection = await Taro.showActionSheet({ itemList: familyRoles })
+      role = familyRoles[selection.tapIndex] || role
+    } catch {
+      return
+    }
     familySyncVersionRef.current += 1
     setFamilyCloudReady(false)
 
-    const joinedFamily = await joinFamilyByInvite(token, inviteFamilyId, invitedRole, invitedBabyName)
+    const joinedFamily = await joinFamilyByInvite(token, inviteFamilyId, role, invitedBabyName)
     if (!joinedFamily) {
       Taro.showModal({
         title: '加入家庭失败',
@@ -446,18 +523,7 @@ export default function Index () {
     }
 
     const nextFamily = joinedFamily
-    saveFamily(nextFamily)
-    setFamilyCloudReady(true)
-
-    if (!localBaby?.name) {
-      const nextBaby = {
-        ...createDefaultBaby(),
-        name: invitedBabyName
-      }
-      setBaby(nextBaby)
-      setDraft(nextBaby)
-      Taro.setStorageSync(babyStorageKey, nextBaby)
-    }
+    applyJoinedFamily(nextFamily, invitedBabyName)
 
     setShowFamilyPanel(true)
     Taro.showModal({
@@ -571,6 +637,7 @@ export default function Index () {
   const openBabyEditor = () => {
     setDraft(baby)
     setUseCustomCaregiverRole(Boolean(baby.caregiverRole && !caregiverRoles.includes(baby.caregiverRole)))
+    setEditorTab('profile')
     setShowEditor(true)
   }
 
@@ -590,10 +657,10 @@ export default function Index () {
     const nextFamily = {
       ...family,
       babyName: next.name,
-      members: family.members.map((member, index) => member.isOwner || index === 0 ? { ...member, role: next.caregiverRole } : member)
+      members: family.members.map(member => member.isSelf ? { ...member, role: next.caregiverRole } : member)
     }
     saveFamily(nextFamily)
-    void updateCloudFamilyBaby(nextFamily.id, next.name).then(cloudFamily => {
+    void updateCloudFamilyBaby(nextFamily.id, next.name, toFamilyBabyInfo(next)).then(cloudFamily => {
       if (cloudFamily) saveFamily(cloudFamily)
     })
     void updateCloudFamilyMemberRole(nextFamily.id, next.caregiverRole).then(cloudFamily => {
@@ -610,7 +677,7 @@ export default function Index () {
     setDraft(nextBaby)
     setRecords([])
     setSelectedRecordType(null)
-    setShowSettings(false)
+    setEditorTab('profile')
     setShowEditor(true)
     setShowReminderPanel(false)
     setShowDataPanel(false)
@@ -661,7 +728,7 @@ export default function Index () {
     })
   }
 
-  const refreshInviteToken = async (targetFamily = family, role = familyRoles[invitedRoleIndex] || familyRoles[0]) => {
+  const refreshInviteToken = async (targetFamily = family) => {
     const syncVersion = familySyncVersionRef.current + 1
     familySyncVersionRef.current = syncVersion
     setFamilyCloudReady(false)
@@ -676,31 +743,26 @@ export default function Index () {
 
     saveFamily(cloudFamily)
     setFamilyCloudReady(true)
-    const token = await createFamilyInvite(cloudFamily.id, role)
+    const token = await createFamilyInvite(cloudFamily.id, '其他家人')
     setInviteToken(token)
     return token
   }
 
   const openFamilyPanel = () => {
     const nextFamily = ensureFamily(baby.name)
-    setShowSettings(false)
+    setShowEditor(false)
     setShowFamilyPanel(true)
     void refreshInviteToken(nextFamily)
   }
 
-  const changeInvitedRole = (index: number) => {
-    setInvitedRoleIndex(index)
-    void refreshInviteToken(family, familyRoles[index] || familyRoles[0])
-  }
-
   const openReminderPanel = () => {
     setReminderDraft(reminderSettings)
-    setShowSettings(false)
+    setShowEditor(false)
     setShowReminderPanel(true)
   }
 
   const openDataPanel = () => {
-    setShowSettings(false)
+    setShowEditor(false)
     setShowDataPanel(true)
   }
 
@@ -884,6 +946,40 @@ export default function Index () {
     })
   }
 
+  const handleVoiceComplete = (result: SpeechResult) => {
+    if (result.success && result.result) {
+          const parsed = parseSpeechCommand(result.result)
+          if (parsed) {
+            Taro.showToast({ title: `识别到：${parsed.raw}`, icon: 'none', duration: 1500 })
+        const route = buildRouteFromSpeech(parsed)
+        setTimeout(() => {
+          Taro.navigateTo({ url: route })
+        }, 1500)
+      } else {
+        Taro.showModal({
+          title: '未能识别指令',
+          content: `识别结果：${result.result}\n请尝试说出如"喂奶120毫升"、"换尿布"、"睡觉"等`,
+          showCancel: false,
+          confirmColor: '#f75b9c'
+        })
+      }
+      return
+    }
+
+    if (result.cancelled) {
+      Taro.showToast({ title: result.error || '录音已取消', icon: 'none' })
+      return
+    }
+
+    const error = result.errors?.map(item => item.error).join('；') || result.error || '识别失败'
+    Taro.showModal({
+      title: '语音识别失败',
+      content: error,
+      showCancel: false,
+      confirmColor: '#f75b9c'
+    })
+  }
+
   const scanToJoinFamily = () => {
     Taro.scanCode({
       onlyFromCamera: false,
@@ -896,15 +992,16 @@ export default function Index () {
           return
         }
         const code = match[1]
+        const role = familyRoles[joinRoleIndex] || '其他家人'
+        familySyncVersionRef.current += 1
+        setFamilyCloudReady(false)
         Taro.showLoading({ title: '正在加入…' })
         try {
-          const joined = await joinFamilyByCode(code, '家人')
+          const joined = await joinFamilyByCode(code, role)
           if (joined) {
-            saveFamily(joined)
-            setFamilyCloudReady(true)
+            applyJoinedFamily(joined)
             Taro.hideLoading()
             Taro.showToast({ title: '已加入家庭记录', icon: 'success' })
-            setShowSettings(false)
           }
         } catch {
           Taro.hideLoading()
@@ -926,17 +1023,18 @@ export default function Index () {
       Taro.showToast({ title: '请输入6位家庭号', icon: 'none' })
       return
     }
+    const role = familyRoles[joinRoleIndex] || '其他家人'
+    familySyncVersionRef.current += 1
+    setFamilyCloudReady(false)
     Taro.showLoading({ title: '正在加入…' })
     try {
-      const joined = await joinFamilyByCode(code, '家人')
+      const joined = await joinFamilyByCode(code, role)
       if (joined) {
-        saveFamily(joined)
-        setFamilyCloudReady(true)
+        applyJoinedFamily(joined)
         Taro.hideLoading()
         Taro.showToast({ title: '已加入家庭记录', icon: 'success' })
         setShowFamilyPanel(false)
         setJoinFamilyCode('')
-        setShowSettings(false)
       }
     } catch {
       Taro.hideLoading()
@@ -958,6 +1056,28 @@ export default function Index () {
     } else {
       Taro.showToast({ title: '云端家庭未就绪', icon: 'none' })
     }
+  }
+
+  const removeFamilyMember = (member: FamilyInfo['members'][number]) => {
+    Taro.showModal({
+      title: '移出家庭成员',
+      content: `确定将${member.name || member.role}移出家庭吗？对方下次打开小程序时会收到提示，并清除本地家庭数据。`,
+      confirmText: '移出',
+      confirmColor: '#e75b68',
+      success: result => {
+        if (!result.confirm) return
+        void removeCloudFamilyMember(family.id, member.id)
+          .then(nextFamily => {
+            if (!nextFamily) return
+            saveFamily(nextFamily)
+            Taro.showToast({ title: '已移出', icon: 'success' })
+          })
+          .catch(error => {
+            const err = error as Error
+            Taro.showToast({ title: err.message || '移出失败', icon: 'none' })
+          })
+      }
+    })
   }
 
   const copyInvitePath = async () => {
@@ -1089,24 +1209,22 @@ export default function Index () {
   const primaryStatTypes = quickActionOrder.slice(0, 3)
   const extraStatTypes = quickActionOrder.slice(3)
 
+  const topBarHeight = statusBarHeight + navBarHeight
   return (
     <View className='home-page'>
-      <View className='home-top'>
-        <View className='home-top-inner'>
+      <View className='home-top' style={{ paddingTop: `${statusBarHeight}px` }}>
+        <View className='home-top-inner' style={{ height: `${navBarHeight}px` }}>
           <View className='baby' onClick={openBabyEditor}>
-            <Image className='baby-avatar' src={appIcons.baby} mode='aspectFill' />
+            <Image className='baby-avatar' src={appIcons.baby} mode='aspectFit' />
             <View>
               <Text className='baby-name'>{babyDisplayName}</Text>
               <Text className='baby-age'>{calcAge(baby.birthday, baby.birthTime)}</Text>
             </View>
           </View>
-          <View className='settings-button' onClick={() => setShowSettings(true)}>
-            <Image className='settings-button-icon' src={appIcons.settings} mode='aspectFill' />
-          </View>
         </View>
       </View>
 
-      <View className='home-main'>
+      <View className='home-main' style={{ paddingTop: `${topBarHeight}px` }}>
         <View className='activity-head'>
           <View className={`stat-range-tabs stat-range-tabs--${statRange}`}>
             <View className='stat-range-indicator' />
@@ -1186,10 +1304,12 @@ export default function Index () {
               <Image className='history-icon' src={iconForRecordType(record.type)} mode='aspectFit' />
               <View className='history-main'>
                 <Text className='history-title'>{record.title} · {record.detail}</Text>
-                {record.authorRole ? <Text className='history-author'>由{record.authorRole}记录</Text> : null}
                 {record.note ? <Text className='history-note'>{record.note}</Text> : null}
               </View>
-              <Text className='history-time'>{record.time}</Text>
+              <View className='history-meta'>
+                <Text className='history-time'>{record.time}</Text>
+                {record.authorRole ? <Text className='history-author'>由{record.authorRole}记录</Text> : null}
+              </View>
             </View>
           ))
         ) : (
@@ -1199,16 +1319,16 @@ export default function Index () {
           </View>
         )}
 
-        <Text
-          className='all-records'
-          onClick={() => visibleRecords.length > 5 && setShowAllRecords(!showAllRecords)}
-        >
-          {visibleRecords.length > 0
-            ? visibleRecords.length > 5
+        {visibleRecords.length > 0 ? (
+          <Text
+            className='all-records'
+            onClick={() => visibleRecords.length > 5 && setShowAllRecords(!showAllRecords)}
+          >
+            {visibleRecords.length > 5
               ? showAllRecords ? `收起${rangeLabel}记录` : `查看全部${visibleRecords.length}条${rangeLabel}记录`
-              : `已显示全部${rangeLabel}记录`
-            : ''}
-        </Text>
+              : `已显示全部${rangeLabel}记录`}
+          </Text>
+        ) : null}
       </View>
 
       {quickExpanded ? (
@@ -1216,72 +1336,60 @@ export default function Index () {
       ) : null}
 
       <View
-        className={`quick-panel ${quickExpanded ? 'quick-panel--expanded' : 'quick-panel--collapsed'}`}
+        className={`quick-panel ${quickExpanded ? 'quick-panel--expanded' : 'quick-panel--collapsed'} ${voiceState !== 'idle' ? 'quick-panel--voice-active' : ''}`}
         catchMove
-        onTouchStart={(event) => setTouchStartY(((event as unknown as { changedTouches: Array<{ clientY: number }> }).changedTouches[0]?.clientY) || 0)}
+        onTouchStart={(event) => {
+          if (voiceState !== 'idle' || fabGestureRef.current) return
+          const t = (event as any).changedTouches
+          setTouchStartY(t && t[0] ? t[0].clientY : 0)
+        }}
         onTouchEnd={(event) => {
+          if (voiceState !== 'idle' || fabGestureRef.current) return
           if (quickDraggingRef.current) {
             finishQuickDrag()
             return
           }
-
-          const endY = ((event as unknown as { changedTouches: Array<{ clientY: number }> }).changedTouches[0]?.clientY) || 0
+          const t = (event as any).changedTouches
+          const endY = t && t[0] ? t[0].clientY : 0
           if (touchStartY - endY > 30) setQuickExpanded(true)
           if (endY - touchStartY > 30) setQuickExpanded(false)
         }}
-        onTouchCancel={finishQuickDrag}
+        onTouchCancel={voiceState !== 'idle' ? undefined : () => {
+          if (!fabGestureRef.current) finishQuickDrag()
+        }}
       >
-        <View className='panel-handle' onClick={() => setQuickExpanded(!quickExpanded)} />
-        <View className='quick-grid' onTouchMove={dragQuickAction}>
-          {actions.map(item => (
-            <View
-              key={item.title}
-              className={`quick-card quick-card--${item.tone} ${draggingQuickType === item.recordType ? 'quick-card--dragging' : ''}`}
-              onLongPress={() => startQuickDrag(item.recordType)}
-              onClick={() => openQuickAction(item)}
-            >
-              <Image className='quick-icon' src={item.icon} mode='aspectFit' />
-              <Text className='quick-title'>{item.title}</Text>
-              <Text className='quick-desc'>{item.desc}</Text>
-            </View>
-          ))}
+        <VoiceFab
+          placement='panel'
+          onComplete={handleVoiceComplete}
+          onStateChange={(state) => {
+            setVoiceState(state)
+            if (state === 'recording') setQuickExpanded(false)
+          }}
+          onGestureChange={(active) => {
+            fabGestureRef.current = active
+          }}
+        />
+        <View className='panel-handle' onClick={() => voiceState === 'idle' && setQuickExpanded(!quickExpanded)} />
+        <View className='quick-grid-wrap'>
+          <View className='quick-grid' onTouchMove={dragQuickAction}>
+            {actions.map(item => (
+              <View
+                key={item.title}
+                className={`quick-card quick-card--${item.tone} ${draggingQuickType === item.recordType ? 'quick-card--dragging' : ''}`}
+                onLongPress={() => startQuickDrag(item.recordType)}
+                onClick={() => openQuickAction(item)}
+              >
+                <Image className='quick-icon' src={item.icon} mode='aspectFit' />
+                <Text className='quick-title'>{item.title}</Text>
+                <Text className='quick-desc'>{item.desc}</Text>
+              </View>
+            ))}
+          </View>
         </View>
       </View>
 
-      {showSettings && (
-        <View className='editor-mask'>
-          <View className='settings-panel'>
-            <Text className='editor-title'>设置</Text>
-            <View className='settings-row' onClick={openFamilyPanel}>
-              <Image className='settings-icon settings-icon--image' src={appIcons.family} mode='aspectFit' />
-              <Text className='settings-text'>家庭记录</Text>
-              <Text className='settings-chevron'>›</Text>
-            </View>
-		            <View className='settings-row' onClick={openReminderPanel}>
-		              <Image className='settings-icon settings-icon--image' src={appIcons.reminder} mode='aspectFit' />
-                <Text className='settings-text'>提醒功能</Text>
-	              <Text className='settings-chevron'>›</Text>
-	            </View>
-		            <View className='settings-row' onClick={openDataPanel}>
-		              <Image className='settings-icon settings-icon--image' src={appIcons.data} mode='aspectFit' />
-                <Text className='settings-text'>数据迁移</Text>
-	              <Text className='settings-chevron'>›</Text>
-            </View>
-            <Button className='settings-row' openType='contact'>
-              <Image className='settings-icon settings-icon--image' src={appIcons.service} mode='aspectFit' />
-              <Text className='settings-text'>联系客服</Text>
-              <Text className='settings-chevron'>›</Text>
-            </Button>
-            <View className='editor-actions'>
-              <View className='editor-btn editor-btn--danger' onClick={clearCache}>清除所有数据</View>
-              <View className='editor-btn editor-btn--ghost' onClick={() => setShowSettings(false)}>关闭</View>
-            </View>
-          </View>
-        </View>
-	      )}
-	
-	      {showDataPanel && (
-	        <View className='editor-mask'>
+      {showDataPanel && (
+		        <View className='editor-mask' catchMove>
 	          <View className='data-panel'>
 	            <Text className='editor-title'>数据迁移</Text>
 	            <View className='data-hero'>
@@ -1298,11 +1406,11 @@ export default function Index () {
 	                <Text className='data-action-desc'>JSON 文件，可重新导入</Text>
 	              </View>
 	              <View className='data-action data-action--green' onClick={exportDoctorSummary}>
-	                <Text className='data-action-title'>导出给医生查看</Text>
+	                <Text className='data-action-title'>导出医生查看</Text>
 	                <Text className='data-action-desc'>TXT 摘要，按时间列出记录</Text>
 	              </View>
 	              <View className='data-action' onClick={importFromFile}>
-	                <Text className='data-action-title'>从文件导入</Text>
+	                <Text className='data-action-title'>选择文件导入</Text>
 	                <Text className='data-action-desc'>选择之前导出的 JSON 备份</Text>
 	              </View>
 	              <View className='data-action' onClick={importFromClipboard}>
@@ -1318,7 +1426,7 @@ export default function Index () {
 	      )}
 	
 	      {showReminderPanel && (
-        <View className='editor-mask'>
+        <View className='editor-mask' catchMove>
           <View className='reminder-panel'>
             <Text className='editor-title'>订阅消息提醒</Text>
             <View className='reminder-hero'>
@@ -1374,7 +1482,7 @@ export default function Index () {
       )}
 
       {showFamilyPanel && (
-        <View className='editor-mask'>
+        <View className='editor-mask' catchMove>
           <View className='family-panel'>
             <Text className='editor-title'>家庭记录</Text>
 
@@ -1399,26 +1507,6 @@ export default function Index () {
                   </View>
                   <Text className='family-count'>{family.members.length}人</Text>
                 </View>
-
-                <View className='invite-box'>
-                  <Text className='invite-title'>邀请身份</Text>
-                  <Picker
-                    mode='selector'
-                    range={familyRoles}
-                    value={invitedRoleIndex}
-                    onChange={(event) => changeInvitedRole(Number(event.detail.value))}
-                  >
-                    <View className='invite-role'>
-                      <Text>{familyRoles[invitedRoleIndex]}</Text>
-                      <Text className='editor-chevron'>›</Text>
-                    </View>
-                  </Picker>
-                </View>
-
-                <Button className='share-family-btn' openType='share'>
-                  <Text className='share-family-icon'>＋</Text>
-                  <Text>发送邀请给家人</Text>
-                </Button>
 
                 <View className='invite-tools'>
                   <Text className='invite-status'>{inviteToken ? '邀请7天内有效' : '邀请链接生成中'}</Text>
@@ -1475,12 +1563,18 @@ export default function Index () {
                   <Text className='member-list-title'>家庭成员</Text>
                   {family.members.map(member => (
                     <View className='member-row' key={member.id}>
-                      <Text className='member-avatar'>{member.isOwner ? '我' : member.name.slice(0, 1)}</Text>
+                      <Text className='member-avatar'>{member.isSelf ? '我' : member.name.slice(0, 1)}</Text>
                       <View className='member-main'>
                         <Text className='member-name'>{member.name}</Text>
                         <Text className='member-role'>{member.role}</Text>
                       </View>
-                      <Text className='member-status'>已加入</Text>
+                      {member.isOwner ? (
+                        <Text className='member-status'>创建者</Text>
+                      ) : family.members.some(item => item.isSelf && item.isOwner) ? (
+                        <Text className='member-remove' onClick={() => removeFamilyMember(member)}>移出</Text>
+                      ) : (
+                        <Text className='member-status'>已加入</Text>
+                      )}
                     </View>
                   ))}
                 </View>
@@ -1493,8 +1587,19 @@ export default function Index () {
               <View className='family-tab-content'>
                 <View className='family-scan-section'>
                   <Text className='family-scan-desc'>扫描对方分享的家庭二维码，即可加入对方的记录家庭。</Text>
-                  <View className='family-scan-btn' onClick={scanToJoinFamily}>
-                    <Text className='family-scan-btn-text'>扫一扫</Text>
+                  <View className='invite-box join-role-box'>
+                    <Text className='invite-title'>我的身份</Text>
+                    <Picker
+                      mode='selector'
+                      range={familyRoles}
+                      value={joinRoleIndex}
+                      onChange={(event) => setJoinRoleIndex(Number(event.detail.value))}
+                    >
+                      <View className='invite-role'>
+                        <Text>{familyRoles[joinRoleIndex]}</Text>
+                        <Text className='editor-chevron'>›</Text>
+                      </View>
+                    </Picker>
                   </View>
                 </View>
               </View>
@@ -1504,6 +1609,20 @@ export default function Index () {
               <View className='family-tab-content'>
                 <View className='family-code-input-section'>
                   <Text className='family-code-hint'>请输入对方分享的6位家庭号</Text>
+                  <View className='invite-box join-role-box'>
+                    <Text className='invite-title'>我的身份</Text>
+                    <Picker
+                      mode='selector'
+                      range={familyRoles}
+                      value={joinRoleIndex}
+                      onChange={(event) => setJoinRoleIndex(Number(event.detail.value))}
+                    >
+                      <View className='invite-role'>
+                        <Text>{familyRoles[joinRoleIndex]}</Text>
+                        <Text className='editor-chevron'>›</Text>
+                      </View>
+                    </Picker>
+                  </View>
                   <Input
                     className='join-code-input'
                     type='number'
@@ -1516,26 +1635,37 @@ export default function Index () {
                       return e.detail.value
                     }}
                   />
-                  <View className='family-code-join-btn' onClick={() => void submitJoinFamilyCode()}>加入</View>
                 </View>
               </View>
             )}
 
             <View className='editor-actions'>
               <View className='editor-btn editor-btn--ghost' onClick={() => setShowFamilyPanel(false)}>关闭</View>
-              <Button className='editor-btn editor-btn--share' openType='share'>邀请</Button>
+              {familyTab === 0 ? (
+                <Button className='editor-btn editor-btn--share' openType='share'>邀请</Button>
+              ) : familyTab === 1 ? (
+                <View className='editor-btn' onClick={scanToJoinFamily}>扫一扫</View>
+              ) : (
+                <View className='editor-btn' onClick={() => void submitJoinFamilyCode()}>加入</View>
+              )}
             </View>
           </View>
         </View>
       )}
 
       {showEditor && (
-        <View className='editor-mask'>
+        <View className='editor-mask' catchMove>
           <View className='baby-editor'>
-            <Text className='editor-title'>宝宝信息</Text>
-            <View className='editor-avatar'>
-              <Image className='editor-avatar__img' src={appIcons.baby} mode='aspectFill' />
-            </View>
+            <Tabs
+              items={[
+                { key: 'profile', label: '宝宝信息' },
+                { key: 'settings', label: '设置' }
+              ]}
+              active={editorTab}
+              onChange={(key) => setEditorTab(key as 'profile' | 'settings')}
+            />
+            {editorTab === 'profile' ? (
+              <View className='editor-tab-content'>
             <View className='editor-row'>
               <Text className='editor-label'><Text className='required-star'>*</Text>宝宝姓名</Text>
               <Input
@@ -1696,6 +1826,35 @@ export default function Index () {
               <View className='editor-btn editor-btn--ghost' onClick={() => setShowEditor(false)}>取消</View>
               <View className='editor-btn' onClick={saveBaby}>保存</View>
             </View>
+              </View>
+            ) : (
+              <View className='editor-tab-content'>
+                <View className='settings-row' onClick={openFamilyPanel}>
+                  <Image className='settings-icon settings-icon--image' src={appIcons.family} mode='aspectFit' />
+                  <Text className='settings-text'>家庭记录</Text>
+                  <Text className='settings-chevron'>›</Text>
+                </View>
+                <View className='settings-row' onClick={openReminderPanel}>
+                  <Image className='settings-icon settings-icon--image' src={appIcons.reminder} mode='aspectFit' />
+                  <Text className='settings-text'>提醒功能</Text>
+                  <Text className='settings-chevron'>›</Text>
+                </View>
+                <View className='settings-row' onClick={openDataPanel}>
+                  <Image className='settings-icon settings-icon--image' src={appIcons.data} mode='aspectFit' />
+                  <Text className='settings-text'>数据迁移</Text>
+                  <Text className='settings-chevron'>›</Text>
+                </View>
+                <Button className='settings-row' openType='contact'>
+                  <Image className='settings-icon settings-icon--image' src={appIcons.service} mode='aspectFit' />
+                  <Text className='settings-text'>联系客服</Text>
+                  <Text className='settings-chevron'>›</Text>
+                </Button>
+                <View className='editor-actions'>
+                  <View className='editor-btn editor-btn--ghost' onClick={() => setShowEditor(false)}>关闭</View>
+                  <View className='editor-btn editor-btn--danger' onClick={clearCache}>清除所有数据</View>
+                </View>
+              </View>
+            )}
           </View>
         </View>
       )}

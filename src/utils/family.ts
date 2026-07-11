@@ -1,4 +1,5 @@
 import Taro from '@tarojs/taro'
+import type { StoredBabyInfo } from './baby'
 import { callCloudFunction, initCloud } from './cloud'
 
 export const familyStorageKey = 'baby-family'
@@ -9,11 +10,15 @@ export type FamilyMember = {
   role: string
   joinedAt: number
   isOwner?: boolean
+  isSelf?: boolean
 }
+
+export type FamilyBabyInfo = Omit<StoredBabyInfo, 'caregiverRole'>
 
 export type FamilyInfo = {
   id: string
   babyName: string
+  babyInfo?: FamilyBabyInfo
   familyCode?: string
   createdAt: number
   members: FamilyMember[]
@@ -47,6 +52,7 @@ export function normalizeFamily (family: CloudFamily): FamilyInfo {
   return {
     id: family.id || family._id || '',
     babyName: family.babyName || '',
+    babyInfo: family.babyInfo,
     familyCode: family.familyCode || '',
     createdAt: toTimestamp(family.createdAt),
     members: Array.isArray(family.members) ? family.members : [],
@@ -62,32 +68,35 @@ export function cacheFamily (family: FamilyInfo) {
   Taro.setStorageSync(familyStorageKey, family)
 }
 
-export async function ensureCloudFamily (family: FamilyInfo, babyName: string) {
+export async function ensureCloudFamily (family: FamilyInfo, babyName: string, babyInfo?: FamilyBabyInfo) {
   if (!initCloud()) return family
 
   try {
     const response = await callCloudFunction<FamilyResponse>('family', {
       action: 'ensureFamily',
       familyId: family.id,
-      babyName
+      babyName,
+      babyInfo
     })
     const next = normalizeFamily(response.family)
     cacheFamily(next)
     return next
   } catch (error) {
+    if (String(error).includes('你已被移出该家庭')) throw error
     console.warn('初始化云端家庭失败，暂不启用云端同步', error)
     return null
   }
 }
 
-export async function updateCloudFamilyBaby (familyId: string, babyName: string) {
+export async function updateCloudFamilyBaby (familyId: string, babyName: string, babyInfo?: FamilyBabyInfo) {
   if (!familyId || !initCloud()) return null
 
   try {
     const response = await callCloudFunction<FamilyResponse>('family', {
       action: 'updateBaby',
       familyId,
-      babyName
+      babyName,
+      babyInfo
     })
     const next = normalizeFamily(response.family)
     cacheFamily(next)
@@ -101,7 +110,8 @@ export async function updateCloudFamilyBaby (familyId: string, babyName: string)
         const response = await callCloudFunction<FamilyResponse>('family', {
           action: 'ensureFamily',
           familyId: '',
-          babyName
+          babyName,
+          babyInfo
         })
         const next = normalizeFamily(response.family)
         cacheFamily(next)
@@ -131,6 +141,19 @@ export async function updateCloudFamilyMemberRole (familyId: string, role: strin
     console.warn('更新家庭身份失败', error)
     return null
   }
+}
+
+export async function removeCloudFamilyMember (familyId: string, memberId: string) {
+  if (!familyId || !memberId || !initCloud()) return null
+
+  const response = await callCloudFunction<FamilyResponse>('family', {
+    action: 'removeFamilyMember',
+    familyId,
+    memberId
+  })
+  const next = normalizeFamily(response.family)
+  cacheFamily(next)
+  return next
 }
 
 export async function createFamilyInvite (familyId: string, role: string) {

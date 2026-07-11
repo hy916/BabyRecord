@@ -8,15 +8,8 @@ const db = cloud.database()
 const reminderSettings = db.collection('reminder_settings')
 const reminderLogs = db.collection('reminder_logs')
 const families = db.collection('families')
-
-const recordTypeLabels = {
-  feed: '喂奶',
-  diaper: '换尿布',
-  sleep: '睡眠',
-  pump: '吸奶',
-  food: '辅食',
-  temperature: '体温'
-}
+const records = db.collection('records')
+const defaultReminderTemplateId = 'Xp1-dElxNG-SH_86m8Er-Jj11lrlCtZhF6wZnXtT_9E'
 
 function chinaNow (value) {
   const timestamp = value ? new Date(value).getTime() : Date.now()
@@ -34,12 +27,6 @@ function dateKey (date) {
 function minuteOfDay (time) {
   const [hour = 0, minute = 0] = String(time || '00:00').split(':').map(Number)
   return hour * 60 + minute
-}
-
-function activeRecordLabels (items) {
-  return Object.keys(recordTypeLabels)
-    .filter(type => items && items[type])
-    .map(type => recordTypeLabels[type])
 }
 
 async function alreadySent (openid, date, time) {
@@ -69,21 +56,76 @@ async function familyName (familyId) {
   }
 }
 
-async function sendReminder (setting, nowLabel, today) {
-  const templateId = setting.templateId || process.env.RECORD_REMINDER_TEMPLATE_ID || ''
-  const labels = activeRecordLabels(setting.items)
-  if (!templateId || labels.length === 0) return { skipped: true }
+function parseFeedTimestamp (record) {
+  const date = record?.date || ''
+  const time = record?.time || ''
+  if (!date || !time) return 0
+  return new Date(`${date}T${time}:00+08:00`).getTime()
+}
+
+function formatDurationFromLast (lastTimestamp, currentTimestamp) {
+  if (!lastTimestamp) return '暂无喂奶记录'
+  const diffMinutes = Math.max(0, Math.floor((currentTimestamp - lastTimestamp) / 60000))
+  const days = Math.floor(diffMinutes / 1440)
+  const hours = Math.floor((diffMinutes % 1440) / 60)
+  const minutes = diffMinutes % 60
+  if (days > 0) return `${days}天${hours}小时`
+  if (hours > 0) return `${hours}小时${minutes}分钟`
+  return `${minutes}分钟`
+}
+
+function feedAmountLabel (record) {
+  if (!record) return '--'
+  const amountMl = Number(record.meta?.amountMl || 0)
+  if (amountMl > 0) return `${amountMl}mL`
+  const totalMl = Number(record.meta?.totalMl || 0)
+  if (totalMl > 0) return `${totalMl}mL`
+  const totalSeconds = Number(record.meta?.totalSeconds || 0)
+  if (totalSeconds > 0) return `${Math.round(totalSeconds / 60)}分钟`
+  const match = String(record.detail || '').match(/(\d+(?:\.\d+)?)\s*mL/i)
+  if (match) return `${match[1]}mL`
+  return '--'
+}
+
+function feedTypeLabel (record) {
+  if (!record) return '喂奶'
+  const kind = String(record.meta?.feedKind || '')
+  if (kind === 'breast') return '母乳亲喂'
+  if (kind === 'bottle') return '母乳瓶喂'
+  if (kind === 'formula') return '奶粉喂养'
+  if (record.title) return String(record.title).slice(0, 10)
+  return '喂奶'
+}
+
+async function latestFeedRecord (familyId) {
+  if (!familyId) return null
+  const result = await records
+    .where({ familyId, type: 'feed' })
+    .orderBy('createdAt', 'desc')
+    .limit(1)
+    .get()
+  return result.data[0] || null
+}
+
+async function sendReminder (setting, nowLabel, today, currentTimestamp) {
+  const templateId = setting.templateId || process.env.RECORD_REMINDER_TEMPLATE_ID || defaultReminderTemplateId
+  if (!setting.items?.feed) return { skipped: true }
   if (await alreadySent(setting.openid, today, setting.time)) return { skipped: true }
 
   const babyName = await familyName(setting.familyId)
+  const lastFeed = await latestFeedRecord(setting.familyId)
+  const lastFeedTimestamp = parseFeedTimestamp(lastFeed)
+  const lastTime = lastFeed ? `${lastFeed.date} ${lastFeed.time}` : nowLabel
   await cloud.openapi.subscribeMessage.send({
     touser: setting.openid,
     templateId,
     page: 'pages/index/index',
     data: {
-      thing1: { value: labels.join('、').slice(0, 20) },
-      time2: { value: nowLabel },
-      thing3: { value: `${babyName}的记录提醒`.slice(0, 20) }
+      time1: { value: lastTime },
+      thing2: { value: formatDurationFromLast(lastFeedTimestamp, currentTimestamp).slice(0, 20) },
+      character_string3: { value: feedAmountLabel(lastFeed).slice(0, 32) },
+      phrase4: { value: feedTypeLabel(lastFeed).slice(0, 10) },
+      thing5: { value: `${babyName}该喂奶啦，记得记录宝宝状态`.slice(0, 20) }
     }
   })
   await markSent(setting, today)
@@ -91,6 +133,7 @@ async function sendReminder (setting, nowLabel, today) {
 }
 
 exports.main = async (event = {}) => {
+  const currentTimestamp = event.now ? new Date(event.now).getTime() : Date.now()
   const now = chinaNow(event.now)
   const nowMinutes = now.getUTCHours() * 60 + now.getUTCMinutes()
   const today = dateKey(now)
@@ -118,7 +161,7 @@ exports.main = async (event = {}) => {
 
   for (const setting of dueSettings) {
     try {
-      const sent = await sendReminder(setting, nowLabel, today)
+      const sent = await sendReminder(setting, nowLabel, today, currentTimestamp)
       if (sent.skipped) summary.skipped += 1
       else summary.sent += 1
     } catch (error) {

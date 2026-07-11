@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Text, View } from '@tarojs/components'
+import { Picker, Text, View } from '@tarojs/components'
 import Taro, { useRouter } from '@tarojs/taro'
 import { Card, DateTimeRow, NoteCard, PageShell, SelectRow, Tabs } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
-import { enableFeedingReminderSubscription, getReminderSettings } from '../../utils/reminder'
+import { enableFeedingReminderSubscription, getReminderSettings, saveFeedingReminderSettings } from '../../utils/reminder'
 import { DateTimeValue, nowDateTime, saveRecord, updateRecord } from '../../utils/records'
 import './index.scss'
 
@@ -50,17 +50,20 @@ export default function FeedPage () {
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'feed')
   const editFeedKind = feedKindFromRecord(editingRecord)
-  const initial = editingRecord ? editFeedKind : String(router.params.tab || 'formula')
-  const editingAmountMl = Number(editingRecord?.meta?.amountMl || Number.parseFloat(editingRecord?.detail || '')) || 150
+  const voiceParams = !editingRecord ? router.params : {}
+  const initial = editingRecord ? editFeedKind : String(voiceParams.tab || router.params.tab || 'formula')
+  const voiceAmountMl = voiceParams.amountMl ? Number(voiceParams.amountMl) : 0
+  const editingAmountMl = Number(editingRecord?.meta?.amountMl || Number.parseFloat(editingRecord?.detail || '')) || (voiceAmountMl || 150)
   const milkInitial = Math.max(0, Math.min(milkOptions.length - 1, Math.round(editingAmountMl / 5) - 1))
   const [active, setActive] = useState(tabs.some(item => item.key === initial) ? initial : 'formula')
   const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : nowDateTime())
   const [milk, setMilk] = useState(`${editingAmountMl} mL`)
   const [note, setNote] = useState(editingRecord?.note || '')
-  const [breastMode, setBreastMode] = useState<'auto' | 'manual'>(editingRecord && editFeedKind === 'breast' ? 'manual' : 'auto')
+  const [breastMode, setBreastMode] = useState<'auto' | 'manual'>((editingRecord && editFeedKind === 'breast') || (voiceParams.tab === 'breast') ? 'manual' : 'auto')
   const [activeSide, setActiveSide] = useState<'left' | 'right' | null>(null)
-  const [leftSeconds, setLeftSeconds] = useState(Number(editingRecord?.meta?.leftSeconds || 0) || durationSecondsFromDetail(editingRecord?.detail || '', '左'))
-  const [rightSeconds, setRightSeconds] = useState(Number(editingRecord?.meta?.rightSeconds || 0) || durationSecondsFromDetail(editingRecord?.detail || '', '右'))
+  const [leftSeconds, setLeftSeconds] = useState(Number(editingRecord?.meta?.leftSeconds || 0) || durationSecondsFromDetail(editingRecord?.detail || '', '左') || (voiceParams.leftMinutes ? Number(voiceParams.leftMinutes) * 60 : 0))
+  const [rightSeconds, setRightSeconds] = useState(Number(editingRecord?.meta?.rightSeconds || 0) || durationSecondsFromDetail(editingRecord?.detail || '', '右') || (voiceParams.rightMinutes ? Number(voiceParams.rightMinutes) * 60 : 0))
+  const [reminderTime, setReminderTime] = useState(() => getReminderSettings().time)
   const [feedingReminderEnabled, setFeedingReminderEnabled] = useState(() => {
     const settings = getReminderSettings()
     return settings.enabled && settings.items.feed && Boolean(settings.subscribeAccepted)
@@ -112,10 +115,17 @@ export default function FeedPage () {
     setActiveSide(activeSide === side ? null : side)
   }
   const enableFeedingReminder = async () => {
-    const accepted = await enableFeedingReminderSubscription()
+    const accepted = await enableFeedingReminderSubscription(reminderTime)
     if (!accepted) return
     setFeedingReminderEnabled(true)
-    Taro.showToast({ title: '喂养提醒已开启', icon: 'success' })
+    Taro.showToast({ title: `${reminderTime} 提醒已开启`, icon: 'success' })
+  }
+  const changeFeedingReminderTime = (nextTime: string) => {
+    setReminderTime(nextTime)
+    if (feedingReminderEnabled) {
+      saveFeedingReminderSettings(nextTime, true)
+      Taro.showToast({ title: '提醒时间已更新', icon: 'success' })
+    }
   }
 
   return (
@@ -153,7 +163,7 @@ export default function FeedPage () {
             <>
               <Text className='total-label'>总时长</Text>
               <Text className='total-time'>{formatDuration(totalSeconds)}</Text>
-              <Text className='timer-help'>点击左侧或右侧开始计时，再次点击暂停。切换侧边会自动暂停另一侧。</Text>
+              <Text className='timer-help'>点击左侧或右侧开始计时，切换侧边会自动暂停另一侧。</Text>
               <View className='breast-timers'>
                 <View
                   className={`breast-circle ${activeSide === 'left' ? 'breast-circle--active' : ''}`}
@@ -164,18 +174,7 @@ export default function FeedPage () {
                   <Text className='breast-time'>{formatDuration(leftSeconds)}</Text>
                 </View>
                 <View
-                  className={`breast-circle ${activeSide === 'right' ? 'breast-circle--active' : ''}`}
-                  onClick={() => toggleSide('right')}
-                >
-                  <Text className='breast-side'>右侧</Text>
-                  <Text className='play'>{activeSide === 'right' ? 'Ⅱ' : '▶'}</Text>
-                  <Text className='breast-time'>{formatDuration(rightSeconds)}</Text>
-                </View>
-              </View>
-              <View className='timer-actions'>
-                <View className='timer-action' onClick={() => setActiveSide(null)}>暂停</View>
-                <View
-                  className='timer-action'
+                  className='timer-reset-center'
                   onClick={() => {
                     setActiveSide(null)
                     setLeftSeconds(0)
@@ -183,6 +182,14 @@ export default function FeedPage () {
                   }}
                 >
                   重置
+                </View>
+                <View
+                  className={`breast-circle ${activeSide === 'right' ? 'breast-circle--active' : ''}`}
+                  onClick={() => toggleSide('right')}
+                >
+                  <Text className='breast-side'>右侧</Text>
+                  <Text className='play'>{activeSide === 'right' ? 'Ⅱ' : '▶'}</Text>
+                  <Text className='breast-time'>{formatDuration(rightSeconds)}</Text>
                 </View>
               </View>
             </>
@@ -225,8 +232,18 @@ export default function FeedPage () {
         <Card className='feed-reminder-card'>
           <View className='feed-reminder-main'>
             <Text className='feed-reminder-title'>喂养提醒</Text>
-            <Text className='feed-reminder-desc'>{feedingReminderEnabled ? '已开启微信订阅提醒' : '开启微信订阅消息'}</Text>
+            <Text className='feed-reminder-desc'>{feedingReminderEnabled ? `${reminderTime} 微信订阅提醒` : '选择时间后开启订阅消息'}</Text>
           </View>
+          <Picker
+            mode='time'
+            value={reminderTime}
+            onChange={(event) => changeFeedingReminderTime(String(event.detail.value))}
+          >
+            <View className='feed-reminder-time'>
+              <Text>{reminderTime}</Text>
+              <Text className='feed-reminder-time-arrow'>›</Text>
+            </View>
+          </Picker>
           <View
             className={`feed-reminder-action ${feedingReminderEnabled ? 'feed-reminder-action--done' : ''}`}
             onClick={() => {

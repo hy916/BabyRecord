@@ -1,8 +1,10 @@
-import { ReactNode, useState } from 'react'
-import { Picker, Text, Textarea, View } from '@tarojs/components'
+import { ReactNode, useEffect, useRef, useState } from 'react'
+import { Image, Picker, Text, Textarea, View } from '@tarojs/components'
 import Taro from '@tarojs/taro'
 import { isBabyInfoComplete } from '../utils/baby'
+import { appIcons } from '../utils/icons'
 import { DateTimeValue, currentTimeValue, formatDateLabel, pad, todayValue } from '../utils/records'
+import { speechManager, type SpeechResult, type SpeechState } from '../utils/speech'
 
 type Children = {
   children: ReactNode
@@ -98,7 +100,7 @@ export function Tabs ({
       <View
         className='tab-line'
         style={{
-          width: `${100 / items.length}%`,
+          width: `calc((100% - 14rpx) / ${items.length})`,
           transform: `translateX(${activeIndex * 100}%)`
         }}
       />
@@ -263,25 +265,176 @@ export function SelectRow ({
   )
 }
 
+export function VoiceFab ({
+  placement = 'page',
+  onComplete,
+  onStateChange,
+  onGestureChange
+}: {
+  placement?: 'panel' | 'page'
+  onComplete: (result: SpeechResult) => void
+  onStateChange?: (state: SpeechState) => void
+  onGestureChange?: (active: boolean) => void
+}) {
+  const [state, setState] = useState<SpeechState>('idle')
+  const [left, setLeft] = useState<number | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const leftRef = useRef<number | null>(null)
+  const dragStartRef = useRef<{ pointerX: number; baseLeft: number; width: number } | null>(null)
+  const movedRef = useRef(false)
+
+  useEffect(() => {
+    leftRef.current = left
+  }, [left])
+
+  const setVoiceState = (next: SpeechState) => {
+    setState(next)
+    onStateChange?.(next)
+  }
+
+  const defaultLeft = () => {
+    const width = Taro.getWindowInfo().windowWidth
+    const rpx = width / 750
+    return placement === 'panel' ? width / 2 : width - 94 * rpx
+  }
+
+  const stopTouchPropagation = (event: any) => event.stopPropagation?.()
+
+  const handleTouchStart = (event: any) => {
+    stopTouchPropagation(event)
+    onGestureChange?.(true)
+    movedRef.current = false
+    const touches = event.touches as Array<{ clientX: number }> | undefined
+    const touch = touches && touches[0]
+    if (!touch) return
+    const width = Taro.getWindowInfo().windowWidth
+    dragStartRef.current = {
+      pointerX: touch.clientX,
+      baseLeft: leftRef.current ?? defaultLeft(),
+      width
+    }
+    setDragging(true)
+  }
+
+  const handleTouchMove = (event: any) => {
+    stopTouchPropagation(event)
+    const start = dragStartRef.current
+    const touches = event.touches as Array<{ clientX: number }> | undefined
+    const touch = touches && touches[0]
+    if (!start || !touch) return
+    const rpx = start.width / 750
+    const minLeft = 80 * rpx
+    const maxLeft = start.width - 80 * rpx
+    const delta = touch.clientX - start.pointerX
+    if (Math.abs(delta) > 4) movedRef.current = true
+    setLeft(Math.max(minLeft, Math.min(maxLeft, start.baseLeft + delta)))
+  }
+
+  const handleTouchEnd = (event: any) => {
+    stopTouchPropagation(event)
+    setDragging(false)
+    dragStartRef.current = null
+    setTimeout(() => onGestureChange?.(false), 0)
+  }
+
+  const handleClick = async () => {
+    if (movedRef.current) {
+      movedRef.current = false
+      return
+    }
+    if (state === 'processing') return
+
+    if (state === 'recording') {
+      setVoiceState('processing')
+      try {
+        onComplete(await speechManager.stopRecording())
+      } catch (error) {
+        const err = error as Error
+        onComplete({ success: false, error: err.message || '语音识别失败' })
+      } finally {
+        setVoiceState('idle')
+      }
+      return
+    }
+
+    speechManager.on('stateChange', setVoiceState)
+    try {
+      await speechManager.startRecording()
+      setVoiceState('recording')
+    } catch (error) {
+      const err = error as Error
+      Taro.showToast({ title: err.message, icon: 'none' })
+      setVoiceState('idle')
+    }
+  }
+
+  return (
+    <>
+      {state === 'processing' ? (
+        <View className='voice-loading-mask' catchMove>
+          <View className='voice-loading-spinner' />
+          <Text className='voice-loading-text'>识别中...</Text>
+        </View>
+      ) : null}
+      <View
+        className={`voice-fab voice-fab--${placement} ${left != null ? 'voice-fab--placed' : ''} ${dragging ? 'voice-fab--dragging' : ''} ${state === 'recording' ? 'voice-fab--recording' : ''}`}
+        style={left != null ? { left: `${left}px` } : undefined}
+        catchMove
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
+        onClick={() => void handleClick()}
+      >
+        <Image className='voice-fab__icon' src={appIcons.voice} mode='aspectFit' />
+      </View>
+    </>
+  )
+}
+
 export function NoteCard ({ placeholder, initialValue = '', onChange }: { placeholder: string; initialValue?: string; onChange?: (value: string) => void }) {
   const [value, setValue] = useState(initialValue)
+
+  const handleVoiceComplete = (result: SpeechResult) => {
+    if (result.success && result.result) {
+      const next = value ? `${value}${result.result}` : result.result
+      setValue(next)
+      onChange?.(next)
+      Taro.showToast({ title: '识别成功', icon: 'success' })
+      return
+    }
+
+    if (result.cancelled) {
+      Taro.showToast({ title: result.error || '录音已取消', icon: 'none' })
+      return
+    }
+
+    const error = result.errors?.map(item => item.error).join('；') || result.error || '识别失败'
+    Taro.showToast({ title: error, icon: 'none', duration: 3000 })
+  }
+
   return (
-    <Card className='note-card'>
-      <Text className='section-title'>备注</Text>
-      <Textarea
-        className='note-input'
-        placeholder={placeholder}
-        placeholderClass='note-placeholder'
-        value={value}
-        maxlength={200}
-        onInput={(event) => {
-          const next = String(event.detail.value)
-          setValue(next)
-          onChange?.(next)
-          return event.detail.value
-        }}
-      />
-    </Card>
+    <>
+      <Card className='note-card'>
+        <View className='note-header'>
+          <Text className='section-title'>备注</Text>
+        </View>
+        <Textarea
+          className='note-input'
+          placeholder={placeholder}
+          placeholderClass='note-placeholder'
+          value={value}
+          maxlength={200}
+          onInput={(event) => {
+            const next = String(event.detail.value)
+            setValue(next)
+            onChange?.(next)
+            return event.detail.value
+          }}
+        />
+      </Card>
+      <VoiceFab onComplete={handleVoiceComplete} />
+    </>
   )
 }
 

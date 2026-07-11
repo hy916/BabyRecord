@@ -253,7 +253,7 @@ export default function ReportPage () {
         <View
           className='report-tab-line'
           style={{
-            width: `${100 / topTabs.length}%`,
+            width: `calc((100% - 14rpx) / ${topTabs.length})`,
             transform: `translateX(${categoryIndex * 100}%)`
           }}
         />
@@ -273,7 +273,7 @@ export default function ReportPage () {
           <View
             className='report-range-indicator'
             style={{
-              width: `calc((100% - 12rpx) / ${reportRanges.length})`,
+              width: `calc((100% - 14rpx) / ${reportRanges.length})`,
               transform: `translateX(${reportRangeIndex * 100}%)`
             }}
           />
@@ -293,7 +293,7 @@ export default function ReportPage () {
             <View
               className='metric-indicator'
               style={{
-                width: `calc((100% - 12rpx) / ${feedMetrics.length})`,
+                width: `calc((100% - 14rpx) / ${feedMetrics.length})`,
                 transform: `translateX(${feedMetricIndex * 100}%)`
               }}
             />
@@ -314,7 +314,7 @@ export default function ReportPage () {
             <View
               className='metric-indicator'
               style={{
-                width: `calc((100% - 12rpx) / ${sleepMetrics.length})`,
+                width: `calc((100% - 14rpx) / ${sleepMetrics.length})`,
                 transform: `translateX(${sleepMetricIndex * 100}%)`
               }}
             />
@@ -410,10 +410,12 @@ export default function ReportPage () {
                   <Image className='record-icon' src={iconForRecordType(record.type)} mode='aspectFit' />
                   <View className='record-main'>
                     <Text className='record-line'>{record.title} · {recordDetail(record)}</Text>
-                    {record.authorRole ? <Text className='record-author'>由{record.authorRole}记录</Text> : null}
                     {record.note ? <Text className='record-note'>备注：{record.note}</Text> : null}
                   </View>
-                  <Text className='record-time'>{record.time}</Text>
+                  <View className='record-meta'>
+                    <Text className='record-time'>{record.time}</Text>
+                    {record.authorRole ? <Text className='record-author'>由{record.authorRole}记录</Text> : null}
+                  </View>
                 </View>
               ))}
             </View>

@@ -11,18 +11,20 @@ export default function SleepPage () {
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'sleep')
   const detailMatch = editingRecord?.detail.match(/(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})/)
+  const voiceSleepTime = !editingRecord ? (router.params.sleepTime as string | undefined) : undefined
+  const voiceWakeTime = !editingRecord ? (router.params.wakeTime as string | undefined) : undefined
   const initialSleepAt = editingRecord
     ? {
         date: String(editingRecord.meta?.sleepStartDate || editingRecord.date),
         time: String(editingRecord.meta?.sleepStartTime || detailMatch?.[1] || editingRecord.time)
       }
-    : nowDateTime()
-  const initialWakeAt = editingRecord && (editingRecord.meta?.sleepEndTime || detailMatch?.[2])
+    : (voiceSleepTime ? { ...nowDateTime(), time: voiceSleepTime } : nowDateTime())
+  const initialWakeAt = (editingRecord && (editingRecord.meta?.sleepEndTime || detailMatch?.[2]))
     ? {
         date: String(editingRecord.meta?.sleepEndDate || editingRecord.date),
         time: String(editingRecord.meta?.sleepEndTime || detailMatch?.[2])
       }
-    : undefined
+    : (voiceWakeTime ? { ...nowDateTime(), time: voiceWakeTime } : undefined)
   const [sleepAt, setSleepAt] = useState<DateTimeValue>(initialSleepAt)
   const [wakeAt, setWakeAt] = useState<DateTimeValue | undefined>(initialWakeAt)
   const [note, setNote] = useState(editingRecord?.note || '')

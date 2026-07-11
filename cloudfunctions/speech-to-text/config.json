@@ -1,0 +1,12 @@
+{
+  "name": "speech-to-text",
+  "envVariables": {
+    "XFYUN_APP_ID": "",
+    "XFYUN_API_KEY": "",
+    "XFYUN_SECRET_KEY": "",
+    "BAIDU_API_KEY": "",
+    "BAIDU_SECRET_KEY": "",
+    "TENCENT_SECRET_ID": "",
+    "TENCENT_SECRET_KEY": ""
+  }
+}
