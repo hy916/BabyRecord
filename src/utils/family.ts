@@ -14,6 +14,7 @@ export type FamilyMember = {
 export type FamilyInfo = {
   id: string
   babyName: string
+  familyCode?: string
   createdAt: number
   members: FamilyMember[]
   cloudReady?: boolean
@@ -46,6 +47,7 @@ export function normalizeFamily (family: CloudFamily): FamilyInfo {
   return {
     id: family.id || family._id || '',
     babyName: family.babyName || '',
+    familyCode: family.familyCode || '',
     createdAt: toTimestamp(family.createdAt),
     members: Array.isArray(family.members) ? family.members : [],
     cloudReady: true
@@ -92,6 +94,23 @@ export async function updateCloudFamilyBaby (familyId: string, babyName: string)
     return next
   } catch (error) {
     console.warn('更新云端宝宝信息失败', error)
+    // 从其他账号导入的数据 familyId 不属于当前用户，自动创建新家庭
+    const errMsg = String(error)
+    if (errMsg.includes('无权访问') || errMsg.includes('FUNCTIONS_EXECUTE_FAIL')) {
+      try {
+        const response = await callCloudFunction<FamilyResponse>('family', {
+          action: 'ensureFamily',
+          familyId: '',
+          babyName
+        })
+        const next = normalizeFamily(response.family)
+        cacheFamily(next)
+        return next
+      } catch (fallbackError) {
+        console.warn('自动创建家庭失败', fallbackError)
+        return null
+      }
+    }
     return null
   }
 }
@@ -147,5 +166,24 @@ export async function joinFamilyByInvite (token: string, fallbackFamilyId: strin
   } catch (error) {
     console.warn('加入云端家庭失败', error)
     return null
+  }
+}
+
+export async function joinFamilyByCode (familyCode: string, role: string = '家人', babyName: string = '') {
+  if (!initCloud()) return null
+
+  try {
+    const response = await callCloudFunction<FamilyResponse>('family', {
+      action: 'joinByFamilyCode',
+      familyCode,
+      role,
+      babyName
+    })
+    const next = normalizeFamily(response.family)
+    cacheFamily(next)
+    return next
+  } catch (error) {
+    console.warn('通过家庭号加入失败', error)
+    throw error
   }
 }

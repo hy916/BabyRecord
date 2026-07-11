@@ -15,6 +15,19 @@ function randomToken () {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
 }
 
+function randomFamilyCode () {
+  return String(Math.floor(100000 + Math.random() * 900000))
+}
+
+async function generateUniqueFamilyCode () {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const code = randomFamilyCode()
+    const existed = await families.where({ familyCode: code }).limit(1).get()
+    if (existed.data.length === 0) return code
+  }
+  throw new Error('无法生成唯一家庭号，请稍后重试')
+}
+
 function assertOpenid (openid) {
   if (!openid) {
     throw new Error('未获取到用户身份')
@@ -53,9 +66,11 @@ async function buildFamily (familyId, openid) {
 
 async function createFamily (openid, babyName) {
   const now = Date.now()
+  const familyCode = await generateUniqueFamilyCode()
   const familyResult = await families.add({
     data: {
       babyName: babyName || '',
+      familyCode,
       ownerOpenid: openid,
       createdAt: now,
       updatedAt: now
@@ -170,6 +185,38 @@ async function joinFamily (event, openid) {
   return buildFamily(familyId, openid)
 }
 
+async function joinByFamilyCode (event, openid) {
+  const familyCode = String(event.familyCode || '').trim()
+  if (!familyCode || !/^\d{6}$/.test(familyCode)) {
+    throw new Error('请输入6位家庭号')
+  }
+
+  const result = await families.where({ familyCode }).limit(1).get()
+  if (result.data.length === 0) {
+    throw new Error('未找到该家庭号，请检查后重试')
+  }
+
+  const family = result.data[0]
+  const familyId = family._id
+  const role = event.role || '家人'
+
+  const existed = await members.where({ familyId, openid }).limit(1).get()
+  if (existed.data.length === 0) {
+    await members.add({
+      data: {
+        familyId,
+        openid,
+        name: '我',
+        role,
+        joinedAt: Date.now(),
+        isOwner: false
+      }
+    })
+  }
+
+  return buildFamily(familyId, openid)
+}
+
 async function updateReminderSettings (event, openid) {
   await assertFamilyMember(event.familyId, openid)
   const now = Date.now()
@@ -210,6 +257,7 @@ exports.main = async (event) => {
   if (action === 'updateMyRole') return { family: await updateMyRole(event, OPENID) }
   if (action === 'createInvite') return createInvite(event, OPENID)
   if (action === 'joinFamily') return { family: await joinFamily(event, OPENID) }
+  if (action === 'joinByFamilyCode') return { family: await joinByFamilyCode(event, OPENID) }
   if (action === 'updateReminderSettings') return updateReminderSettings(event, OPENID)
   if (action === 'clearReminderSettings') return clearReminderSettings(event, OPENID)
 
