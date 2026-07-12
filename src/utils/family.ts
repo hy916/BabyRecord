@@ -192,32 +192,40 @@ export async function joinFamilyByCode (familyCode: string, role: string = '家�
   }
 }
 
-type QuickActionOrderResponse = {
+export type QuickActionConfig = {
   ok?: boolean
   quickActionOrder: string[]
+  quickActionTypes?: string[]
+  quickActionColumns?: number
 }
 
-export async function syncQuickActionOrderToCloud (order: string[]) {
+export async function syncQuickActionConfigToCloud (order: string[], types: string[], columns: number) {
   if (!initCloud() || order.length === 0) return
 
   try {
-    await callCloudFunction<QuickActionOrderResponse>('family', {
+    await callCloudFunction<QuickActionConfig>('family', {
       action: 'saveQuickActionOrder',
-      quickActionOrder: order
+      quickActionOrder: order,
+      quickActionTypes: types,
+      quickActionColumns: columns
     })
   } catch (error) {
     console.warn('同步快捷操作顺序到云端失败', error)
   }
 }
 
-export async function fetchCloudQuickActionOrder () {
+export async function fetchCloudQuickActionConfig () {
   if (!initCloud()) return null
 
   try {
-    const response = await callCloudFunction<QuickActionOrderResponse>('family', {
+    const response = await callCloudFunction<QuickActionConfig>('family', {
       action: 'getQuickActionOrder'
     })
-    return Array.isArray(response.quickActionOrder) ? response.quickActionOrder : null
+    return {
+      quickActionOrder: Array.isArray(response.quickActionOrder) ? response.quickActionOrder : [],
+      quickActionTypes: Array.isArray(response.quickActionTypes) ? response.quickActionTypes : undefined,
+      quickActionColumns: response.quickActionColumns === 4 ? 4 : response.quickActionColumns === 3 ? 3 : undefined
+    }
   } catch (error) {
     console.warn('拉取云端快捷操作顺序失败', error)
     return null

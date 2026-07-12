@@ -1,9 +1,10 @@
 .vaccine-card {
-  padding: 0 32rpx;
+  padding: 0;
 }
 
 .vaccine-input-row {
   min-height: 132rpx;
+  padding: 0 32rpx;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -16,7 +17,7 @@
   padding: 0 20rpx;
   border-radius: 13rpx;
   background: #fbfbfb;
-  color: #3988ca;
+  color: #e33f90;
   font-size: 30rpx;
   font-weight: 700;
   text-align: right;

@@ -231,7 +231,7 @@ export default function FeedPage () {
       {!isEditing ? (
         <Card className='feed-reminder-card'>
           <View className='feed-reminder-main'>
-            <Text className='feed-reminder-title'>喂养提醒</Text>
+            <Text className='feed-reminder-title'>下一次喂养提醒</Text>
             <Text className='feed-reminder-desc'>{feedingReminderEnabled ? `${reminderTime} 微信订阅提醒` : '选择时间后开启订阅消息'}</Text>
           </View>
           <Picker

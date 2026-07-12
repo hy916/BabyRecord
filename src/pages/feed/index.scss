@@ -135,8 +135,9 @@
 .breast-timers {
   margin-top: 45rpx;
   display: grid;
-  grid-template-columns: 1fr 86rpx 1fr;
+  grid-template-columns: 218rpx 86rpx 218rpx;
   align-items: center;
+  justify-content: center;
   gap: 18rpx;
 }
 

@@ -49,6 +49,7 @@ type CloudRecord = BabyRecord & {
 
 type SaveRecordResponse = {
   record: CloudRecord
+  deduplicated?: boolean
 }
 
 type ListRecordsResponse = {

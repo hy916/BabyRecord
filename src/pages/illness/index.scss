@@ -1,13 +1,14 @@
 .illness-card {
-  padding: 0 32rpx 34rpx;
+  padding: 0 0 34rpx;
 }
 
 .illness-title {
   display: block;
-  margin: 30rpx 0 18rpx;
+  margin: 30rpx 32rpx 18rpx;
 }
 
 .illness-grid {
+  margin: 0 32rpx;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 16rpx;

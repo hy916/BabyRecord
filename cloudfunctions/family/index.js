@@ -99,6 +99,18 @@ async function createFamily (openid, babyName, babyInfo = {}) {
   return buildFamily(familyId, openid)
 }
 
+function hasBabyProfile (babyInfo) {
+  return Boolean(babyInfo && typeof babyInfo === 'object' && Object.values(babyInfo).some(value => String(value || '').trim()))
+}
+
+function mergeBabyProfile (current, incoming) {
+  if (!hasBabyProfile(incoming)) return current || {}
+  return Object.entries(incoming).reduce((result, [key, value]) => {
+    if (String(value || '').trim()) result[key] = value
+    return result
+  }, { ...(current || {}) })
+}
+
 async function ensureFamily (event, openid) {
   const familyId = event.familyId
   if (familyId && await isFamilyMember(familyId, openid)) {
@@ -108,7 +120,7 @@ async function ensureFamily (event, openid) {
       await families.doc(familyId).update({
         data: {
           babyName: event.babyName,
-          babyInfo: event.babyInfo || family.babyInfo || {},
+          babyInfo: mergeBabyProfile(family.babyInfo, event.babyInfo),
           updatedAt: Date.now()
         }
       })
@@ -287,6 +299,8 @@ async function clearReminderSettings (event, openid) {
 
 async function saveQuickActionOrder (event, openid) {
   const order = Array.isArray(event.quickActionOrder) ? event.quickActionOrder : []
+  const types = Array.isArray(event.quickActionTypes) ? event.quickActionTypes : []
+  const columns = event.quickActionColumns === 4 ? 4 : 3
   if (order.length === 0) {
     throw new Error('快捷操作顺序不能为空')
   }
@@ -295,22 +309,26 @@ async function saveQuickActionOrder (event, openid) {
   const existed = await userPreferences.where({ openid }).limit(1).get()
   if (existed.data.length > 0) {
     await userPreferences.doc(existed.data[0]._id).update({
-      data: { quickActionOrder: order, updatedAt: now }
+      data: { quickActionOrder: order, quickActionTypes: types, quickActionColumns: columns, updatedAt: now }
     })
   } else {
     await userPreferences.add({
-      data: { openid, quickActionOrder: order, createdAt: now, updatedAt: now }
+      data: { openid, quickActionOrder: order, quickActionTypes: types, quickActionColumns: columns, createdAt: now, updatedAt: now }
     })
   }
-  return { ok: true, quickActionOrder: order }
+  return { ok: true, quickActionOrder: order, quickActionTypes: types, quickActionColumns: columns }
 }
 
 async function getQuickActionOrder (event, openid) {
   const existed = await userPreferences.where({ openid }).limit(1).get()
   if (existed.data.length > 0 && Array.isArray(existed.data[0].quickActionOrder)) {
-    return { quickActionOrder: existed.data[0].quickActionOrder }
+    return {
+      quickActionOrder: existed.data[0].quickActionOrder,
+      quickActionTypes: Array.isArray(existed.data[0].quickActionTypes) ? existed.data[0].quickActionTypes : undefined,
+      quickActionColumns: existed.data[0].quickActionColumns === 4 ? 4 : existed.data[0].quickActionColumns === 3 ? 3 : undefined
+    }
   }
-  return { quickActionOrder: [] }
+  return { quickActionOrder: [], quickActionTypes: [] }
 }
 
 exports.main = async (event) => {

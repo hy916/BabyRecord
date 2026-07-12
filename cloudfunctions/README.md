@@ -8,6 +8,7 @@
 - `family_members`
 - `invites`
 - `records`
+- `record_dedupes`
 - `reminder_settings`
 - `reminder_logs`
 - `user_preferences`
@@ -77,7 +78,7 @@
 
 记录读取、轮询刷新和语音识别均通过云函数执行，云函数会用当前用户 `OPENID` 校验家庭成员身份。`records` 不再需要向小程序端开放读取权限；生产环境建议所有集合都保持客户端不可读写，仅允许云函数访问。
 
-`families`、`family_members`、`invites`、`reminder_settings`、`reminder_logs`、`user_preferences` 可以保持客户端不可写，业务读写都走云函数。
+`families`、`family_members`、`invites`、`record_dedupes`、`reminder_settings`、`reminder_logs`、`user_preferences` 可以保持客户端不可写，业务读写都走云函数。
 
 ## 上线前检查
 
@@ -85,6 +86,8 @@
 - 确认云环境 ID 与 `src/utils/cloud.ts` 中的 `cloudEnvId` 一致。
 - 真机打开小程序，先填写宝宝信息，确认 `families` 与 `family_members` 出现数据。
 - 保存一条记录，确认 `records` 出现数据，首页和报表页能刷新。
+- 两台设备用相同时间和内容同时保存同一条记录，确认 `records` 只保留一条，`record_dedupes` 会生成对应锁记录。
 - 开启提醒，确认 `reminder_settings` 出现当前用户设置。
 - 调整首页快捷操作顺序，确认 `user_preferences` 出现当前用户设置。
+- 在底部快捷面板展开后打开设置，可添加、移除并排序快捷项目；确认 `user_preferences.quickActionTypes` 与 `quickActionOrder` 已同步。
 - 手动测试 `reminders` 云函数，可传入 `{ "now": "2026-07-11T12:00:00.000Z" }` 这类参数模拟时间。

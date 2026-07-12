@@ -7,7 +7,7 @@ const root = process.cwd()
 const iconsDir = join(root, 'src/assets/icons')
 const cloudDir = join(root, 'cloudfunctions')
 const requiredCloudFunctions = ['family', 'records', 'reminders', 'speech-to-text']
-const requiredCollections = ['families', 'family_members', 'invites', 'records', 'reminder_settings', 'reminder_logs', 'user_preferences']
+const requiredCollections = ['families', 'family_members', 'invites', 'records', 'record_dedupes', 'reminder_settings', 'reminder_logs', 'user_preferences']
 
 assert.ok(existsSync(iconsDir), '缺少图标目录 src/assets/icons')
 const iconFiles = readdirSync(iconsDir).filter(file => /\.(webp|png|jpg|jpeg)$/i.test(file))
@@ -32,16 +32,30 @@ assert.ok(existsSync(join(cloudDir, 'reminders', 'config.json')), '缺少 remind
 
 const recordsSource = readFileSync(join(root, 'src/utils/records.ts'), 'utf8')
 const reportSource = readFileSync(join(root, 'src/pages/report/index.tsx'), 'utf8')
+const indexSource = readFileSync(join(root, 'src/pages/index/index.tsx'), 'utf8')
+const indexStyleSource = readFileSync(join(root, 'src/pages/index/index.scss'), 'utf8')
 const familySource = readFileSync(join(cloudDir, 'family', 'index.js'), 'utf8')
+const recordsFunctionSource = readFileSync(join(cloudDir, 'records', 'index.js'), 'utf8')
 const speechSource = readFileSync(join(cloudDir, 'speech-to-text', 'index.js'), 'utf8')
 for (const type of ['medicine', 'vaccine', 'illness']) {
   assert.ok(recordsSource.includes(`'${type}'`), `记录类型缺少 ${type}`)
   assert.ok(reportSource.includes(`key: '${type}'`), `统计报表缺少 ${type}`)
+  assert.ok(indexSource.includes(`recordType: '${type}'`), `快捷记录缺少 ${type}`)
 }
 assert.ok(!recordsSource.includes("cloudDatabase"), '记录刷新不应绕过云函数直接读取集合')
+assert.ok(recordsFunctionSource.includes("db.startTransaction()"), '并发记录应使用云端事务去重')
+assert.ok(recordsFunctionSource.includes("record_dedupes"), '并发记录应使用幂等键锁')
 assert.ok(familySource.includes('async function removeFamilyMember'), '缺少移出家庭成员流程')
 assert.ok(familySource.includes('invites.where({ familyId: event.familyId }).remove()'), '移出成员后应废弃旧邀请')
 assert.ok(familySource.includes('familyCode: await generateUniqueFamilyCode()'), '移出成员后应轮换家庭号')
+assert.ok(familySource.includes('function hasBabyProfile'), '家庭资料同步应避免空资料覆盖')
+assert.ok(indexSource.includes('applyJoinedFamily(joined, \'\', role)'), '家庭号加入应应用选择的身份与宝宝资料')
+assert.ok(indexStyleSource.includes('quick-panel--columns-4'), '快捷面板应支持四列布局')
+assert.ok(indexStyleSource.includes('quick-config-trigger'), '快捷面板应提供底部配置入口')
+assert.ok(indexSource.includes('quickActionTypesStorageKey'), '快捷面板应保存已选项目')
+assert.ok(indexSource.includes('quickActionColumnsStorageKey'), '快捷面板应保存每行列数')
+assert.ok(indexSource.includes('quickActionColumns'), '统计卡片应与快捷面板共用列数配置')
+assert.ok(familySource.includes('quickActionTypes'), '快捷面板选择状态应同步到云端')
 assert.ok(speechSource.includes("event: 'speech_asr'"), '语音识别应记录无音频内容的诊断日志')
 
 for (const functionName of requiredCloudFunctions) {

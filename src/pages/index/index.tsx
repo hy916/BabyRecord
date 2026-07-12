@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Image, Input, Picker, Switch, Text, View } from '@tarojs/components'
 import Taro, { useDidShow, useLoad, useShareAppMessage } from '@tarojs/taro'
 import { babyStorageKey, isBabyInfoComplete } from '../../utils/baby'
-import { cacheFamily, createFamilyInvite, ensureCloudFamily, familyStorageKey, fetchCloudQuickActionOrder, joinFamilyByCode, joinFamilyByInvite, removeCloudFamilyMember, syncQuickActionOrderToCloud, updateCloudFamilyBaby, updateCloudFamilyMemberRole, type FamilyBabyInfo, type FamilyInfo } from '../../utils/family'
+import { cacheFamily, createFamilyInvite, ensureCloudFamily, familyStorageKey, fetchCloudQuickActionConfig, joinFamilyByCode, joinFamilyByInvite, removeCloudFamilyMember, syncQuickActionConfigToCloud, updateCloudFamilyBaby, updateCloudFamilyMemberRole, type FamilyBabyInfo, type FamilyInfo } from '../../utils/family'
 import { appIcons, iconForRecordType, recordIcons } from '../../utils/icons'
 import { lastMutatedRecordStorageKey, routeForRecordEdit } from '../../utils/record-edit'
 import { ReminderSettings, clearCloudReminderSettings, createDefaultReminderSettings, normalizeReminderSettings, reminderStorageKey, requestReminderSubscription, saveReminderSettings, syncReminderSettingsToCloud } from '../../utils/reminder'
@@ -29,9 +29,18 @@ const actionTemplates: QuickAction[] = [
   { title: '记吸奶', desc: '未开始', icon: recordIcons.pump, path: '/pages/pump/index', tone: 'purple', recordType: 'pump' },
   { title: '记辅食', desc: '未开始', icon: recordIcons.food, path: '/pages/food/index', tone: 'green', recordType: 'food' },
   { title: '记体温', desc: '未开始', icon: recordIcons.temperature, path: '/pages/temperature/index', tone: 'red', recordType: 'temperature' },
-  { title: '记吃药', desc: '未开始', icon: recordIcons.medicine, path: '/pages/medicine/index', tone: 'purple', recordType: 'medicine' },
-  { title: '记疫苗', desc: '未开始', icon: recordIcons.vaccine, path: '/pages/vaccine/index', tone: 'blue', recordType: 'vaccine' },
-  { title: '记生病', desc: '未开始', icon: recordIcons.illness, path: '/pages/illness/index', tone: 'red', recordType: 'illness' }
+  { title: '记吃药', desc: '未开始', icon: recordIcons.medicine, path: '/pages/medicine/index', tone: 'amber', recordType: 'medicine' },
+  { title: '记疫苗', desc: '未开始', icon: recordIcons.vaccine, path: '/pages/vaccine/index', tone: 'teal', recordType: 'vaccine' },
+  { title: '记生病', desc: '未开始', icon: recordIcons.illness, path: '/pages/illness/index', tone: 'indigo', recordType: 'illness' }
+]
+
+const voiceHints = [
+  '试试对我说：喂奶 150 毫升',
+  '试试对我说：换尿布 小便',
+  '试试对我说：宝宝睡觉',
+  '试试对我说：吃药 5 毫升',
+  '试试对我说：体温 38 度',
+  '试试对我说：辅食 30 克'
 ]
 
 const recordTypeLabels: Record<RecordType, string> = {
@@ -74,6 +83,8 @@ type BabyDataPackage = {
   family: FamilyInfo
   reminderSettings: ReminderSettings
   quickActionOrder: RecordType[]
+  quickActionTypes?: RecordType[]
+  quickActionColumns?: 3 | 4
   records: BabyRecord[]
 }
 
@@ -86,6 +97,8 @@ const statRanges: Array<{ key: StatRange, label: string }> = [
 ]
 
 const quickActionOrderStorageKey = 'baby-quick-action-order'
+const quickActionTypesStorageKey = 'baby-quick-action-types'
+const quickActionColumnsStorageKey = 'baby-quick-action-columns'
 const genders: BabyInfo['gender'][] = ['男', '女']
 const gestationalWeekOptions = Array.from({ length: 19 }, (_, index) => `${index + 24}周`)
 const gestationalDayOptions = Array.from({ length: 7 }, (_, index) => `${index}天`)
@@ -94,6 +107,8 @@ const familyRoles = ['爸爸', '妈妈', '爷爷奶奶', '外公外婆', '其他
 const caregiverRoles = ['爸爸', '妈妈', '爷爷', '奶奶', '外公', '外婆', '其他']
 const reminderRecordTypes: RecordType[] = ['feed', 'diaper', 'sleep', 'pump', 'food', 'temperature', 'medicine', 'vaccine', 'illness']
 const defaultQuickActionOrder = actionTemplates.map(item => item.recordType)
+const defaultQuickActionTypes = defaultQuickActionOrder.slice(0, 6)
+const customQuickIconTypes: RecordType[] = ['medicine', 'vaccine', 'illness']
 
 function createDefaultBaby (): BabyInfo {
   return {
@@ -151,6 +166,19 @@ function normalizeQuickActionOrder (saved?: unknown): RecordType[] {
     ...validOrder,
     ...defaultQuickActionOrder.filter(type => !validOrder.includes(type))
   ]
+}
+
+function normalizeQuickActionTypes (saved: unknown, order: RecordType[]): RecordType[] {
+  if (!Array.isArray(saved)) return defaultQuickActionTypes.filter(type => order.includes(type))
+  const selected = saved.reduce<RecordType[]>((result, type) => {
+    if (order.includes(type as RecordType) && !result.includes(type as RecordType)) result.push(type as RecordType)
+    return result
+  }, [])
+  return selected.length > 0 ? selected : [order[0]]
+}
+
+function normalizeQuickActionColumns (saved: unknown): 3 | 4 {
+  return saved === 4 ? 4 : 3
 }
 
 function moveQuickAction (order: RecordType[], fromType: RecordType, toType: RecordType) {
@@ -379,16 +407,24 @@ export default function Index () {
   const [showAllRecords, setShowAllRecords] = useState(false)
   const [records, setRecords] = useState<BabyRecord[]>([])
   const [quickExpanded, setQuickExpanded] = useState(false)
+  const [quickConfigOpen, setQuickConfigOpen] = useState(false)
   const [quickActionOrder, setQuickActionOrder] = useState<RecordType[]>(defaultQuickActionOrder)
+  const [quickActionTypes, setQuickActionTypes] = useState<RecordType[]>(defaultQuickActionTypes)
+  const [quickActionColumns, setQuickActionColumns] = useState<3 | 4>(3)
   const [draggingQuickType, setDraggingQuickType] = useState<RecordType | null>(null)
   const [statsExpanded, setStatsExpanded] = useState(false)
   const [selectedRecordType, setSelectedRecordType] = useState<RecordType | null>(null)
   const [voiceState, setVoiceState] = useState<SpeechState>('idle')
+  const [voiceHintKey, setVoiceHintKey] = useState(() => Date.now())
+  const [voiceHint, setVoiceHint] = useState(voiceHints[0])
   const [statRange, setStatRange] = useState<StatRange>('today')
   const [highlightRecordId, setHighlightRecordId] = useState('')
   const [touchStartY, setTouchStartY] = useState(0)
   const quickGridRectRef = useRef<QuickGridRect | null>(null)
   const quickActionOrderRef = useRef<RecordType[]>(defaultQuickActionOrder)
+  const quickActionTypesRef = useRef<RecordType[]>(defaultQuickActionTypes)
+  const quickActionColumnsRef = useRef<3 | 4>(3)
+  const voiceHintIndexRef = useRef(0)
   const quickDraggingRef = useRef(false)
   const suppressNextQuickClickRef = useRef(false)
   const familySyncVersionRef = useRef(0)
@@ -398,6 +434,7 @@ export default function Index () {
 
   const collapseQuickPanel = () => {
     setQuickExpanded(false)
+    setQuickConfigOpen(false)
     quickDraggingRef.current = false
     quickGridRectRef.current = null
     setDraggingQuickType(null)
@@ -435,7 +472,7 @@ export default function Index () {
     })
   }
 
-  const syncFamilyToCloud = (targetFamily: FamilyInfo, babyName: string, babyInfo = toFamilyBabyInfo(baby)) => {
+  const syncFamilyToCloud = (targetFamily: FamilyInfo, babyName: string, babyInfo?: FamilyBabyInfo) => {
     const syncVersion = familySyncVersionRef.current + 1
     familySyncVersionRef.current = syncVersion
     setFamilyCloudReady(false)
@@ -452,7 +489,8 @@ export default function Index () {
       })
   }
 
-  const ensureFamily = (babyName = baby.name) => {
+  const ensureFamily = (babyName = baby.name, babyInfo?: FamilyBabyInfo) => {
+    const profile = babyInfo || (isBabyInfoComplete(baby) ? toFamilyBabyInfo(baby) : undefined)
     const saved = Taro.getStorageSync<FamilyInfo>(familyStorageKey)
     if (saved?.id && Array.isArray(saved.members)) {
       const normalized = {
@@ -463,14 +501,14 @@ export default function Index () {
       }
       setFamily(normalized)
       cacheFamily(normalized)
-      syncFamilyToCloud(normalized, babyName)
+      syncFamilyToCloud(normalized, babyName, profile)
       return normalized
     }
 
     const next = createDefaultFamily(babyName)
     setFamily(next)
     cacheFamily(next)
-    syncFamilyToCloud(next, babyName)
+    syncFamilyToCloud(next, babyName, profile)
     return next
   }
 
@@ -483,7 +521,7 @@ export default function Index () {
     return `/pages/index/index?${params.join('&')}`
   }
 
-  const applyJoinedFamily = (joinedFamily: FamilyInfo, fallbackBabyName = '') => {
+  const applyJoinedFamily = (joinedFamily: FamilyInfo, fallbackBabyName = '', selfRole = '') => {
     const currentMember = joinedFamily.members.find(member => member.isSelf)
     const sharedBaby = normalizeImportedBaby({
       ...joinedFamily.babyInfo,
@@ -492,7 +530,7 @@ export default function Index () {
     const savedBaby = Taro.getStorageSync<Partial<BabyInfo>>(babyStorageKey)
     const nextBaby = {
       ...sharedBaby,
-      caregiverRole: currentMember?.role || savedBaby.caregiverRole || ''
+      caregiverRole: currentMember?.role || selfRole || savedBaby.caregiverRole || ''
     }
 
     saveFamily(joinedFamily)
@@ -530,7 +568,7 @@ export default function Index () {
     }
 
     const nextFamily = joinedFamily
-    applyJoinedFamily(nextFamily, invitedBabyName)
+    applyJoinedFamily(nextFamily, invitedBabyName, role)
 
     setShowFamilyPanel(true)
     Taro.showModal({
@@ -548,6 +586,8 @@ export default function Index () {
 
   useLoad((options) => {
     const hasFamilyInvite = Boolean((options as Record<string, string | undefined>).inviteFamilyId || (options as Record<string, string | undefined>).inviteToken)
+    const familyCodeParam = decodeQueryValue((options as Record<string, string | undefined>).familyCode)
+    const hasFamilyCodeJoin = Boolean(familyCodeParam)
     const shouldEditBaby = Boolean((options as Record<string, string | undefined>).editBaby)
     const saved = Taro.getStorageSync<Partial<BabyInfo>>(babyStorageKey)
     const hasSavedBaby = Boolean(saved && Object.values(saved).some(Boolean))
@@ -570,36 +610,54 @@ export default function Index () {
       setBaby(normalized)
       setDraft(normalized)
       if ((!isBabyInfoComplete(normalized) || shouldEditBaby) && !hasFamilyInvite) setShowEditor(true)
-    } else if (!hasFamilyInvite || shouldEditBaby) {
+    } else if ((!hasFamilyInvite && !hasFamilyCodeJoin) || shouldEditBaby) {
       setShowEditor(true)
     }
-    if (!hasFamilyInvite) ensureFamily(saved?.name || baby.name)
+    if (!hasFamilyInvite && !hasFamilyCodeJoin) {
+      const savedBaby = normalizeImportedBaby(saved)
+      ensureFamily(savedBaby.name || baby.name, isBabyInfoComplete(savedBaby) ? toFamilyBabyInfo(savedBaby) : undefined)
+    }
     const savedReminder = normalizeReminderSettings(Taro.getStorageSync<Partial<ReminderSettings>>(reminderStorageKey))
     setReminderSettings(savedReminder)
     setReminderDraft(savedReminder)
     const savedQuickActionOrder = normalizeQuickActionOrder(Taro.getStorageSync<RecordType[]>(quickActionOrderStorageKey))
+    const savedQuickActionTypes = normalizeQuickActionTypes(Taro.getStorageSync<RecordType[]>(quickActionTypesStorageKey), savedQuickActionOrder)
+    const savedQuickActionColumns = normalizeQuickActionColumns(Taro.getStorageSync<unknown>(quickActionColumnsStorageKey))
     quickActionOrderRef.current = savedQuickActionOrder
+    quickActionTypesRef.current = savedQuickActionTypes
+    quickActionColumnsRef.current = savedQuickActionColumns
     setQuickActionOrder(savedQuickActionOrder)
+    setQuickActionTypes(savedQuickActionTypes)
+    setQuickActionColumns(savedQuickActionColumns)
     void acceptFamilyInvite(options as Record<string, string | undefined>)
 
-    const familyCodeParam = decodeQueryValue((options as Record<string, string | undefined>).familyCode)
     if (familyCodeParam) {
-      Taro.showLoading({ title: '正在加入…' })
-      void joinFamilyByCode(familyCodeParam, '家人').then((joined) => {
-        Taro.hideLoading()
-        if (joined) {
-          saveFamily(joined)
-          setFamilyCloudReady(true)
-          Taro.showToast({ title: '已加入家庭记录', icon: 'success' })
-        } else {
+      void (async () => {
+        let role = '其他家人'
+        try {
+          const selection = await Taro.showActionSheet({ itemList: familyRoles })
+          role = familyRoles[selection.tapIndex] || role
+        } catch {
+          return
+        }
+        Taro.showLoading({ title: '正在加入…' })
+        try {
+          const joined = await joinFamilyByCode(familyCodeParam, role)
+          if (joined) {
+            applyJoinedFamily(joined, '', role)
+            Taro.showToast({ title: '已加入家庭记录', icon: 'success' })
+          }
+        } catch {
           Taro.showModal({
             title: '加入失败',
             content: '家庭号不存在或已失效，请确认后重试。',
             showCancel: false,
             confirmColor: '#f75b9c'
           })
+        } finally {
+          Taro.hideLoading()
         }
-      })
+      })()
     }
   })
 
@@ -615,19 +673,34 @@ export default function Index () {
 
   useEffect(() => {
     if (!familyCloudReady) return
-    void fetchCloudQuickActionOrder().then(cloudOrder => {
-      if (!cloudOrder || cloudOrder.length === 0) return
-      const normalized = normalizeQuickActionOrder(cloudOrder)
-      if (normalized.join(',') !== quickActionOrderRef.current.join(',')) {
-        quickActionOrderRef.current = normalized
-        setQuickActionOrder(normalized)
-        Taro.setStorageSync(quickActionOrderStorageKey, normalized)
+    void fetchCloudQuickActionConfig().then(cloudConfig => {
+      if (!cloudConfig || cloudConfig.quickActionOrder.length === 0) return
+      const order = normalizeQuickActionOrder(cloudConfig.quickActionOrder)
+      const columns = normalizeQuickActionColumns(cloudConfig.quickActionColumns)
+      const types = normalizeQuickActionTypes(cloudConfig.quickActionTypes, order)
+      if (order.join(',') !== quickActionOrderRef.current.join(',') || types.join(',') !== quickActionTypesRef.current.join(',') || columns !== quickActionColumnsRef.current) {
+        quickActionOrderRef.current = order
+        quickActionTypesRef.current = types
+        quickActionColumnsRef.current = columns
+        setQuickActionOrder(order)
+        setQuickActionTypes(types)
+        setQuickActionColumns(columns)
+        Taro.setStorageSync(quickActionOrderStorageKey, order)
+        Taro.setStorageSync(quickActionTypesStorageKey, types)
+        Taro.setStorageSync(quickActionColumnsStorageKey, columns)
       }
     })
   }, [familyCloudReady])
 
   useDidShow(() => {
     collapseQuickPanel()
+    let nextHintIndex = Math.floor(Math.random() * voiceHints.length)
+    if (voiceHints.length > 1 && nextHintIndex === voiceHintIndexRef.current) {
+      nextHintIndex = (nextHintIndex + 1) % voiceHints.length
+    }
+    voiceHintIndexRef.current = nextHintIndex
+    setVoiceHint(voiceHints[nextHintIndex])
+    setVoiceHintKey(Date.now())
     const nextRecords = getRecords()
     const savedReminder = normalizeReminderSettings(Taro.getStorageSync<Partial<ReminderSettings>>(reminderStorageKey))
     setRecords(nextRecords)
@@ -690,7 +763,11 @@ export default function Index () {
     setShowDataPanel(false)
     setStatsExpanded(false)
     quickActionOrderRef.current = defaultQuickActionOrder
+    quickActionTypesRef.current = defaultQuickActionTypes
+    quickActionColumnsRef.current = 3
     setQuickActionOrder(defaultQuickActionOrder)
+    setQuickActionTypes(defaultQuickActionTypes)
+    setQuickActionColumns(3)
     const nextReminder = createDefaultReminderSettings()
     setReminderSettings(nextReminder)
     setReminderDraft(nextReminder)
@@ -781,6 +858,8 @@ export default function Index () {
     family: ensureFamily(baby.name),
     reminderSettings,
     quickActionOrder,
+    quickActionTypes,
+    quickActionColumns,
     records: getRecords()
   })
 
@@ -855,6 +934,8 @@ export default function Index () {
     const nextFamily = normalizeImportedFamily(parsed.family, nextBaby.name)
     const nextReminder = normalizeReminderSettings(parsed.reminderSettings)
     const nextQuickOrder = normalizeQuickActionOrder(parsed.quickActionOrder)
+    const nextQuickColumns = normalizeQuickActionColumns(parsed.quickActionColumns)
+    const nextQuickTypes = normalizeQuickActionTypes(parsed.quickActionTypes, nextQuickOrder)
     const nextRecords = normalizeImportedRecords(parsed.records)
 
     Taro.showModal({
@@ -867,6 +948,8 @@ export default function Index () {
         Taro.setStorageSync(familyStorageKey, nextFamily)
         Taro.setStorageSync(reminderStorageKey, nextReminder)
         Taro.setStorageSync(quickActionOrderStorageKey, nextQuickOrder)
+        Taro.setStorageSync(quickActionTypesStorageKey, nextQuickTypes)
+        Taro.setStorageSync(quickActionColumnsStorageKey, nextQuickColumns)
         Taro.setStorageSync(recordsStorageKey, nextRecords)
         setBaby(nextBaby)
         setDraft(nextBaby)
@@ -875,7 +958,11 @@ export default function Index () {
         setReminderSettings(nextReminder)
         setReminderDraft(nextReminder)
         quickActionOrderRef.current = nextQuickOrder
+        quickActionTypesRef.current = nextQuickTypes
+        quickActionColumnsRef.current = nextQuickColumns
         setQuickActionOrder(nextQuickOrder)
+        setQuickActionTypes(nextQuickTypes)
+        setQuickActionColumns(nextQuickColumns)
         setRecords(getRecords())
         setSelectedRecordType(null)
         setShowDataPanel(false)
@@ -1006,7 +1093,7 @@ export default function Index () {
         try {
           const joined = await joinFamilyByCode(code, role)
           if (joined) {
-            applyJoinedFamily(joined)
+            applyJoinedFamily(joined, '', role)
             Taro.hideLoading()
             Taro.showToast({ title: '已加入家庭记录', icon: 'success' })
           }
@@ -1037,7 +1124,7 @@ export default function Index () {
     try {
       const joined = await joinFamilyByCode(code, role)
       if (joined) {
-        applyJoinedFamily(joined)
+        applyJoinedFamily(joined, '', role)
         Taro.hideLoading()
         Taro.showToast({ title: '已加入家庭记录', icon: 'success' })
         setShowFamilyPanel(false)
@@ -1101,14 +1188,43 @@ export default function Index () {
     setShowAllRecords(false)
   }
 
-  const persistQuickActionOrder = (next: RecordType[]) => {
-    quickActionOrderRef.current = next
-    setQuickActionOrder(next)
-    Taro.setStorageSync(quickActionOrderStorageKey, next)
+  const persistQuickActionConfig = (nextOrder: RecordType[], nextTypes = quickActionTypesRef.current, nextColumns = quickActionColumnsRef.current) => {
+    quickActionOrderRef.current = nextOrder
+    quickActionTypesRef.current = nextTypes
+    quickActionColumnsRef.current = nextColumns
+    setQuickActionOrder(nextOrder)
+    setQuickActionTypes(nextTypes)
+    setQuickActionColumns(nextColumns)
+    Taro.setStorageSync(quickActionOrderStorageKey, nextOrder)
+    Taro.setStorageSync(quickActionTypesStorageKey, nextTypes)
+    Taro.setStorageSync(quickActionColumnsStorageKey, nextColumns)
     if (quickActionCloudSyncTimerRef.current) clearTimeout(quickActionCloudSyncTimerRef.current)
     quickActionCloudSyncTimerRef.current = setTimeout(() => {
-      void syncQuickActionOrderToCloud(next)
+      void syncQuickActionConfigToCloud(nextOrder, nextTypes, nextColumns)
     }, 1500)
+  }
+
+  const toggleQuickActionType = (type: RecordType) => {
+    const selected = quickActionTypesRef.current
+    if (selected.includes(type)) {
+      if (selected.length === 1) {
+        Taro.showToast({ title: '请至少保留一个快捷记录', icon: 'none' })
+        return
+      }
+      const nextTypes = selected.filter(item => item !== type)
+      if (selectedRecordType === type) setSelectedRecordType(null)
+      if (nextTypes.length <= quickActionColumnsRef.current) setStatsExpanded(false)
+      persistQuickActionConfig(quickActionOrderRef.current, nextTypes)
+      return
+    }
+    const nextTypes = [...selected, type]
+    const nextOrder = [...nextTypes, ...quickActionOrderRef.current.filter(item => !nextTypes.includes(item))]
+    persistQuickActionConfig(nextOrder, nextTypes)
+  }
+
+  const changeQuickActionColumns = (columns: 3 | 4) => {
+    if (quickActionTypesRef.current.length <= columns) setStatsExpanded(false)
+    persistQuickActionConfig(quickActionOrderRef.current, quickActionTypesRef.current, columns)
   }
 
   const getTouchPoint = (event: unknown) => {
@@ -1150,15 +1266,17 @@ export default function Index () {
     const box = quickGridRectRef.current
     if (!point || !box) return
 
-    const column = Math.max(0, Math.min(2, Math.floor(((point.clientX - box.left) / box.width) * 3)))
-    const currentOrder = quickActionOrderRef.current
-    const rowCount = Math.max(1, Math.ceil(currentOrder.length / 3))
+    const columns = quickActionColumnsRef.current
+    const column = Math.max(0, Math.min(columns - 1, Math.floor(((point.clientX - box.left) / box.width) * columns)))
+    const currentOrder = quickActionOrderRef.current.filter(type => quickActionTypesRef.current.includes(type))
+    const rowCount = Math.max(1, Math.ceil(currentOrder.length / columns))
     const row = Math.max(0, Math.min(rowCount - 1, Math.floor(((point.clientY - box.top) / box.height) * rowCount)))
-    const targetType = currentOrder[Math.min(currentOrder.length - 1, row * 3 + column)]
+    const targetType = currentOrder[Math.min(currentOrder.length - 1, row * columns + column)]
     if (!targetType || targetType === draggingQuickType) return
 
-    const next = moveQuickAction(currentOrder, draggingQuickType, targetType)
-    persistQuickActionOrder(next)
+    const nextSelectedOrder = moveQuickAction(currentOrder, draggingQuickType, targetType)
+    const nextOrder = [...nextSelectedOrder, ...quickActionOrderRef.current.filter(type => !quickActionTypesRef.current.includes(type))]
+    persistQuickActionConfig(nextOrder)
   }
 
   const openQuickAction = (item: QuickAction) => {
@@ -1175,12 +1293,14 @@ export default function Index () {
 
   const lastByType = (type: RecordType) => records.find(record => record.type === type)
   const actions = quickActionOrder
+    .filter(type => quickActionTypes.includes(type))
     .map(type => actionTemplates.find(item => item.recordType === type))
     .filter((item): item is QuickAction => Boolean(item))
     .map(item => ({
       ...item,
       desc: relativeRecordLabel(lastByType(item.recordType))
     }))
+  const quickActionRows = Math.max(1, Math.ceil(actions.length / quickActionColumns))
   const rangedRecords = recordsByRange(records, statRange)
   const feedCount = rangedRecords.filter(record => record.type === 'feed').length
   const diaperCount = rangedRecords.filter(record => record.type === 'diaper').length
@@ -1223,8 +1343,9 @@ export default function Index () {
     vaccine: { title: '疫苗统计', count: vaccineCount, extra: rangeVaccineRecords[0]?.detail || '暂无记录', numClass: 'stat-num--feed' },
     illness: { title: '生病统计', count: illnessCount, extra: rangeIllnessRecords[0]?.detail || '暂无记录', numClass: 'stat-num--temperature' }
   }
-  const primaryStatTypes = quickActionOrder.slice(0, 3)
-  const extraStatTypes = quickActionOrder.slice(3)
+  const selectedStatTypes = quickActionOrder.filter(type => quickActionTypes.includes(type))
+  const primaryStatTypes = selectedStatTypes.slice(0, quickActionColumns)
+  const extraStatTypes = selectedStatTypes.slice(quickActionColumns)
 
   const topBarHeight = statusBarHeight + navBarHeight
   return (
@@ -1261,7 +1382,7 @@ export default function Index () {
         </View>
 
         <View className='stats'>
-          <View className='stats-grid'>
+          <View className={`stats-grid stats-grid--${quickActionColumns}`}>
             {primaryStatTypes.map(type => {
               const config = statCardMap[type]
               return (
@@ -1277,29 +1398,35 @@ export default function Index () {
               )
             })}
           </View>
-          <View className={`stats-extra ${statsExpanded ? 'stats-extra--expanded' : 'stats-extra--collapsed'}`}>
-            <View className='stats-extra-grid'>
-              {extraStatTypes.map(type => {
-                const config = statCardMap[type]
-                return (
-                  <View
-                    key={type}
-                    className={`stat-card ${selectedRecordType === type ? 'stat-card--active' : ''}`}
-                    onClick={() => toggleRecordFilter(type)}
-                  >
-                    <Text className='stat-title'>{config.title}</Text>
-                    <Text className={`stat-num ${config.numClass}`}>{config.count}<Text className='stat-unit'>次</Text></Text>
-                    <Text className='stat-extra'>{config.extra}</Text>
-                  </View>
-                )
-              })}
+          {extraStatTypes.length > 0 ? (
+            <View className={`stats-extra ${statsExpanded ? 'stats-extra--expanded' : 'stats-extra--collapsed'}`}>
+              <View className={`stats-extra-grid stats-extra-grid--${quickActionColumns}`}>
+                {extraStatTypes.map(type => {
+                  const config = statCardMap[type]
+                  return (
+                    <View
+                      key={type}
+                      className={`stat-card ${selectedRecordType === type ? 'stat-card--active' : ''}`}
+                      onClick={() => toggleRecordFilter(type)}
+                    >
+                      <Text className='stat-title'>{config.title}</Text>
+                      <Text className={`stat-num ${config.numClass}`}>{config.count}<Text className='stat-unit'>次</Text></Text>
+                      <Text className='stat-extra'>{config.extra}</Text>
+                    </View>
+                  )
+                })}
+              </View>
             </View>
-          </View>
+          ) : null}
           <View className='stats-actions'>
-            <View className='stats-action' onClick={() => setStatsExpanded(!statsExpanded)}>
-              {statsExpanded ? '收起' : '展开更多'}
-            </View>
-            <View className='stats-action-divider' />
+            {extraStatTypes.length > 0 ? (
+              <>
+                <View className='stats-action' onClick={() => setStatsExpanded(!statsExpanded)}>
+                  {statsExpanded ? '收起' : '展开更多'}
+                </View>
+                <View className='stats-action-divider' />
+              </>
+            ) : null}
             <View className='stats-action' onClick={() => openPage('/pages/report/index')}>
               统计报表
             </View>
@@ -1353,7 +1480,7 @@ export default function Index () {
       ) : null}
 
       <View
-        className={`quick-panel ${quickExpanded ? 'quick-panel--expanded' : 'quick-panel--collapsed'} ${voiceState !== 'idle' ? 'quick-panel--voice-active' : ''}`}
+        className={`quick-panel ${quickExpanded ? 'quick-panel--expanded' : 'quick-panel--collapsed'} quick-panel--rows-${quickActionRows} quick-panel--columns-${quickActionColumns} ${quickConfigOpen ? 'quick-panel--configuring' : ''} ${voiceState !== 'idle' ? 'quick-panel--voice-active' : ''}`}
         catchMove
         onTouchStart={(event) => {
           if (voiceState !== 'idle' || fabGestureRef.current) return
@@ -1377,32 +1504,86 @@ export default function Index () {
       >
         <VoiceFab
           placement='panel'
+          hint={voiceHint}
+          hintKey={voiceHintKey}
           onComplete={handleVoiceComplete}
           onStateChange={(state) => {
             setVoiceState(state)
-            if (state === 'recording') setQuickExpanded(false)
+            if (state === 'recording') collapseQuickPanel()
           }}
           onGestureChange={(active) => {
             fabGestureRef.current = active
           }}
         />
-        <View className='panel-handle' onClick={() => voiceState === 'idle' && setQuickExpanded(!quickExpanded)} />
-        <View className='quick-grid-wrap'>
-          <View className='quick-grid' onTouchMove={dragQuickAction}>
-            {actions.map(item => (
-              <View
-                key={item.title}
-                className={`quick-card quick-card--${item.tone} ${draggingQuickType === item.recordType ? 'quick-card--dragging' : ''}`}
-                onLongPress={() => startQuickDrag(item.recordType)}
-                onClick={() => openQuickAction(item)}
-              >
-                <Image className='quick-icon' src={item.icon} mode='aspectFit' />
-                <Text className='quick-title'>{item.title}</Text>
-                <Text className='quick-desc'>{item.desc}</Text>
-              </View>
-            ))}
-          </View>
+        <View className='panel-handle-row'>
+          <View className='panel-handle' onClick={() => voiceState === 'idle' && (quickExpanded ? collapseQuickPanel() : setQuickExpanded(true))} />
         </View>
+        {!quickConfigOpen ? (
+          <View className='quick-grid-wrap'>
+            <View className={`quick-grid quick-grid--${quickActionColumns}`} onTouchMove={dragQuickAction}>
+              {actions.map(item => (
+                <View
+                  key={item.title}
+                  className={`quick-card quick-card--${item.tone} ${draggingQuickType === item.recordType ? 'quick-card--dragging' : ''}`}
+                  onLongPress={() => startQuickDrag(item.recordType)}
+                  onClick={() => openQuickAction(item)}
+                >
+                  <Image className={`quick-icon ${customQuickIconTypes.includes(item.recordType) ? '' : 'quick-icon--legacy'}`} src={item.icon} mode='aspectFit' />
+                  <Text className='quick-title'>{item.title}</Text>
+                  <Text className='quick-desc'>{item.desc}</Text>
+                </View>
+              ))}
+            </View>
+          </View>
+        ) : null}
+        {quickExpanded ? (
+          <View className={`quick-config-trigger ${quickConfigOpen ? 'quick-config-trigger--active' : ''}`}>
+            <View
+              className='quick-config-toggle'
+              onClick={() => {
+                const opening = !quickConfigOpen
+                setQuickConfigOpen(opening)
+                setQuickExpanded(opening || actions.length > quickActionColumns)
+              }}
+            >
+              <Image className='quick-config-trigger-icon' src={appIcons.settings} mode='aspectFit' />
+              <Text>配置</Text>
+            </View>
+            <View className='quick-config-divider' />
+            <View className='quick-config-columns'>
+              {[3, 4].map(columns => (
+                <View
+                  key={columns}
+                  className={`quick-config-column ${quickActionColumns === columns ? 'quick-config-column--active' : ''}`}
+                  onClick={() => changeQuickActionColumns(columns as 3 | 4)}
+                >
+                  {columns}列
+                </View>
+              ))}
+            </View>
+          </View>
+        ) : null}
+        {quickExpanded && quickConfigOpen ? (
+          <View className='quick-config-list'>
+            <Text className='quick-config-title'>快捷项目</Text>
+            <View className='quick-config-chips'>
+              {quickActionOrder.map(type => {
+                const selected = quickActionTypes.includes(type)
+                return (
+                  <View
+                    key={type}
+                    className={`quick-config-chip ${selected ? 'quick-config-chip--selected' : ''}`}
+                    onClick={() => toggleQuickActionType(type)}
+                  >
+                    <Image className={`quick-config-chip-icon ${customQuickIconTypes.includes(type) ? '' : 'quick-config-chip-icon--legacy'}`} src={iconForRecordType(type)} mode='aspectFit' />
+                    <Text className='quick-config-chip-label'>{recordTypeLabels[type]}</Text>
+                    <Text className='quick-config-chip-mark'>{selected ? '−' : '+'}</Text>
+                  </View>
+                )
+              })}
+            </View>
+          </View>
+        ) : null}
       </View>
 
       {showDataPanel && (

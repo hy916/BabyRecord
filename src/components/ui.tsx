@@ -269,16 +269,21 @@ export function VoiceFab ({
   placement = 'page',
   onComplete,
   onStateChange,
-  onGestureChange
+  onGestureChange,
+  hint,
+  hintKey
 }: {
   placement?: 'panel' | 'page'
   onComplete: (result: SpeechResult) => void
   onStateChange?: (state: SpeechState) => void
   onGestureChange?: (active: boolean) => void
+  hint?: string
+  hintKey?: string | number
 }) {
   const [state, setState] = useState<SpeechState>('idle')
   const [left, setLeft] = useState<number | null>(null)
   const [dragging, setDragging] = useState(false)
+  const [hintVisible, setHintVisible] = useState(Boolean(hint))
   const leftRef = useRef<number | null>(null)
   const dragStartRef = useRef<{ pointerX: number; baseLeft: number; width: number } | null>(null)
   const movedRef = useRef(false)
@@ -287,8 +292,19 @@ export function VoiceFab ({
     leftRef.current = left
   }, [left])
 
+  useEffect(() => {
+    if (!hint) {
+      setHintVisible(false)
+      return undefined
+    }
+    setHintVisible(true)
+    const timer = setTimeout(() => setHintVisible(false), 4200)
+    return () => clearTimeout(timer)
+  }, [hint, hintKey])
+
   const setVoiceState = (next: SpeechState) => {
     setState(next)
+    if (next !== 'idle') setHintVisible(false)
     onStateChange?.(next)
   }
 
@@ -302,6 +318,7 @@ export function VoiceFab ({
 
   const handleTouchStart = (event: any) => {
     stopTouchPropagation(event)
+    setHintVisible(false)
     onGestureChange?.(true)
     movedRef.current = false
     const touches = event.touches as Array<{ clientX: number }> | undefined
@@ -343,6 +360,7 @@ export function VoiceFab ({
       return
     }
     if (state === 'processing') return
+    setHintVisible(false)
 
     if (state === 'recording') {
       setVoiceState('processing')
@@ -386,6 +404,9 @@ export function VoiceFab ({
         onTouchCancel={handleTouchEnd}
         onClick={() => void handleClick()}
       >
+        {hint && hintVisible && state === 'idle' && !dragging ? (
+          <View className='voice-fab-hint'><Text>{hint}</Text></View>
+        ) : null}
         <Image className='voice-fab__icon' src={appIcons.voice} mode='aspectFit' />
       </View>
     </>
