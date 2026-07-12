@@ -80,6 +80,19 @@ function formatTimeValue (date: Date): string {
   return `${hour}:${minute}`
 }
 
+function dateWithOffset (offset: number): Date {
+  const now = new Date()
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset)
+}
+
+function parseRelativeDateWord (text: string): Date | null {
+  if (text.includes('前天')) return dateWithOffset(-2)
+  if (text.includes('昨天')) return dateWithOffset(-1)
+  if (text.includes('明天')) return dateWithOffset(1)
+  if (text.includes('今天')) return dateWithOffset(0)
+  return null
+}
+
 function parseCommandDateTime (text: string): Record<string, string> {
   const relativeMatch = text.match(/(\d+|[零〇一二两三四五六七八九十百千]+)(分钟|小时)前/)
   if (relativeMatch) {
@@ -88,18 +101,23 @@ function parseCommandDateTime (text: string): Record<string, string> {
     return { date: formatDateValue(date), time: formatTimeValue(date) }
   }
 
-  const timeMatch = text.match(/(?:今天)?(早上|上午|下午|晚上)?(\d{1,2})(?:[:：]|点)(\d{1,2})?(?:分)?/)
+  const dateWord = parseRelativeDateWord(text)
+  const timeMatch = text.match(/(?:前天|昨天|今天|明天)?(早上|上午|下午|晚上)?(\d{1,2})(?:[:：]|点)(\d{1,2})?(?:分)?/)
   if (timeMatch) {
     let hour = Number(timeMatch[2])
     const minute = Number(timeMatch[3] || 0)
     if ((timeMatch[1] === '下午' || timeMatch[1] === '晚上') && hour < 12) hour += 12
     if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
-      const now = new Date()
+      const date = dateWord || new Date()
       return {
-        date: formatDateValue(now),
+        date: formatDateValue(date),
         time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
       }
     }
+  }
+
+  if (dateWord) {
+    return { date: formatDateValue(dateWord), time: formatTimeValue(new Date()) }
   }
 
   if (text.includes('现在') || text.includes('今天')) {

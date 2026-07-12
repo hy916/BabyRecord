@@ -374,6 +374,11 @@ function normalizeImportedFamily (value: unknown, babyName: string): FamilyInfo 
   }
 }
 
+function displayFamilyMemberName (member: FamilyInfo['members'][number]) {
+  if (member.isSelf) return '我'
+  return member.name && member.name !== '我' ? member.name : member.role || '家人'
+}
+
 export default function Index () {
   const [baby, setBaby] = useState<BabyInfo>(createDefaultBaby())
   const [statusBarHeight, setStatusBarHeight] = useState(0)
@@ -438,6 +443,10 @@ export default function Index () {
     quickDraggingRef.current = false
     quickGridRectRef.current = null
     setDraggingQuickType(null)
+  }
+
+  const stopModalTouchMove = (event: { stopPropagation?: () => void }) => {
+    event.stopPropagation?.()
   }
 
   const saveFamily = (next: FamilyInfo) => {
@@ -1164,9 +1173,10 @@ export default function Index () {
   }
 
   const removeFamilyMember = (member: FamilyInfo['members'][number]) => {
+    const displayName = displayFamilyMemberName(member)
     Taro.showModal({
       title: '移出家庭成员',
-      content: `确定将${member.name || member.role}移出家庭吗？对方下次打开小程序时会收到提示，并清除本地家庭数据。`,
+      content: `确定将${displayName}移出家庭吗？对方下次打开小程序时会收到提示，并清除本地家庭数据。`,
       confirmText: '移出',
       confirmColor: '#e75b68',
       success: result => {
@@ -1598,10 +1608,11 @@ export default function Index () {
       </View>
 
       {showDataPanel && (
-		        <View className='editor-mask' catchMove>
-	          <View className='data-panel'>
+		        <View className='editor-mask'>
+            <View className='modal-backdrop' catchMove />
+	          <View className='data-panel' onTouchMove={stopModalTouchMove}>
             <Text className='editor-title'>数据迁移</Text>
-            <View className='data-scroll'>
+            <ScrollView className='data-scroll' scrollY enableFlex showScrollbar={false} onTouchMove={stopModalTouchMove}>
             <View className='data-hero'>
               <View>
                 <Text className='data-kicker'>当前本地数据</Text>
@@ -1628,7 +1639,7 @@ export default function Index () {
                 <Text className='data-action-desc'>粘贴完整备份内容</Text>
               </View>
             </View>
-            </View>
+            </ScrollView>
             <View className='editor-actions'>
               <View className='editor-btn editor-btn--ghost' onClick={() => setShowDataPanel(false)}>关闭</View>
             </View>
@@ -1637,10 +1648,11 @@ export default function Index () {
 	      )}
 	
 	      {showReminderPanel && (
-        <View className='editor-mask' catchMove>
-          <View className='reminder-panel'>
+        <View className='editor-mask'>
+          <View className='modal-backdrop' catchMove />
+          <View className='reminder-panel' onTouchMove={stopModalTouchMove}>
             <Text className='editor-title'>订阅消息提醒</Text>
-            <View className='reminder-scroll'>
+            <ScrollView className='reminder-scroll' scrollY enableFlex showScrollbar={false} onTouchMove={stopModalTouchMove}>
             <View className='reminder-hero'>
               <View>
                 <Text className='reminder-kicker'>微信订阅消息</Text>
@@ -1684,7 +1696,7 @@ export default function Index () {
             </View>
 
             <Text className='reminder-tip'>当前已接入喂奶和吃药提醒模板。开启后会申请微信订阅消息授权，并由云端定时任务按提醒时间发送。</Text>
-            </View>
+            </ScrollView>
 
             <View className='editor-actions'>
               <View className='editor-btn editor-btn--ghost' onClick={() => setShowReminderPanel(false)}>取消</View>
@@ -1695,9 +1707,9 @@ export default function Index () {
       )}
 
       {showFamilyPanel && (
-        <View className='editor-mask editor-mask--family'>
-          <View className='family-panel-backdrop' catchMove />
-          <View className='family-panel'>
+        <View className='editor-mask'>
+          <View className='modal-backdrop' catchMove />
+          <View className='family-panel' onTouchMove={stopModalTouchMove}>
             <Text className='editor-title'>家庭记录</Text>
 
             <View className='family-tabs'>
@@ -1713,7 +1725,7 @@ export default function Index () {
             </View>
 
             {familyTab === 0 && (
-              <ScrollView className='family-tab-content' scrollY enableFlex showScrollbar={false}>
+              <ScrollView className='family-tab-content' scrollY enableFlex showScrollbar={false} onTouchMove={stopModalTouchMove}>
                 <View className='family-hero'>
                   <View>
                     <Text className='family-kicker'>当前家庭</Text>
@@ -1787,22 +1799,25 @@ export default function Index () {
 
                 <View className='member-list'>
                   <Text className='member-list-title'>家庭成员</Text>
-                  {family.members.map(member => (
-                    <View className='member-row' key={member.id}>
-                      <Text className='member-avatar'>{member.isSelf ? '我' : member.name.slice(0, 1)}</Text>
-                      <View className='member-main'>
-                        <Text className='member-name'>{member.name}</Text>
-                        <Text className='member-role'>{member.role}</Text>
+                  {family.members.map(member => {
+                    const displayName = displayFamilyMemberName(member)
+                    return (
+                      <View className='member-row' key={member.id}>
+                        <Text className='member-avatar'>{displayName.slice(0, 1)}</Text>
+                        <View className='member-main'>
+                          <Text className='member-name'>{displayName}</Text>
+                          <Text className='member-role'>{member.role}</Text>
+                        </View>
+                        {member.isOwner ? (
+                          <Text className='member-status'>创建者</Text>
+                        ) : family.members.some(item => item.isSelf && item.isOwner) ? (
+                          <Text className='member-remove' onClick={() => removeFamilyMember(member)}>移出</Text>
+                        ) : (
+                          <Text className='member-status'>已加入</Text>
+                        )}
                       </View>
-                      {member.isOwner ? (
-                        <Text className='member-status'>创建者</Text>
-                      ) : family.members.some(item => item.isSelf && item.isOwner) ? (
-                        <Text className='member-remove' onClick={() => removeFamilyMember(member)}>移出</Text>
-                      ) : (
-                        <Text className='member-status'>已加入</Text>
-                      )}
-                    </View>
-                  ))}
+                    )
+                  })}
                 </View>
 
                 <Text className='family-tip'>通过微信分享打开邀请后，家人会加入同一个家庭记录入口。记录会同步到微信云开发，并在家人设备上实时刷新。</Text>
@@ -1810,7 +1825,7 @@ export default function Index () {
             )}
 
             {familyTab === 1 && (
-              <ScrollView className='family-tab-content' scrollY enableFlex showScrollbar={false}>
+              <ScrollView className='family-tab-content' scrollY enableFlex showScrollbar={false} onTouchMove={stopModalTouchMove}>
                 <View className='family-scan-section'>
                   <Text className='family-scan-desc'>扫描对方分享的家庭二维码，即可加入对方的记录家庭。</Text>
                   <View className='invite-box join-role-box'>
@@ -1832,7 +1847,7 @@ export default function Index () {
             )}
 
             {familyTab === 2 && (
-              <ScrollView className='family-tab-content' scrollY enableFlex showScrollbar={false}>
+              <ScrollView className='family-tab-content' scrollY enableFlex showScrollbar={false} onTouchMove={stopModalTouchMove}>
                 <View className='family-code-input-section'>
                   <Text className='family-code-hint'>请输入对方分享的6位家庭号</Text>
                   <View className='invite-box join-role-box'>
@@ -1880,8 +1895,9 @@ export default function Index () {
       )}
 
       {showEditor && (
-        <View className='editor-mask' catchMove>
-          <View className='baby-editor'>
+        <View className='editor-mask'>
+          <View className='modal-backdrop' catchMove />
+          <View className='baby-editor' onTouchMove={stopModalTouchMove}>
             <Tabs
               items={[
                 { key: 'profile', label: '宝宝信息' },
@@ -1891,7 +1907,7 @@ export default function Index () {
               onChange={(key) => setEditorTab(key as 'profile' | 'settings')}
             />
             {editorTab === 'profile' ? (
-              <View className='editor-tab-content'>
+              <ScrollView className='editor-tab-content' scrollY enableFlex showScrollbar={false} onTouchMove={stopModalTouchMove}>
             <View className='editor-row'>
               <Text className='editor-label'><Text className='required-star'>*</Text>宝宝姓名</Text>
               <Input
@@ -2048,9 +2064,9 @@ export default function Index () {
                 ) : null}
               </View>
             </View>
-              </View>
+              </ScrollView>
             ) : (
-              <View className='editor-tab-content'>
+              <ScrollView className='editor-tab-content' scrollY enableFlex showScrollbar={false} onTouchMove={stopModalTouchMove}>
                 <View className='settings-row' onClick={openFamilyPanel}>
                   <Image className='settings-icon settings-icon--image' src={appIcons.family} mode='aspectFit' />
                   <Text className='settings-text'>家庭记录</Text>
@@ -2071,7 +2087,7 @@ export default function Index () {
                   <Text className='settings-text'>联系客服</Text>
                   <Text className='settings-chevron'>›</Text>
                 </Button>
-              </View>
+              </ScrollView>
             )}
             <View className='editor-actions'>
               {editorTab === 'profile' ? (

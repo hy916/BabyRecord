@@ -11,6 +11,7 @@ const members = db.collection('family_members')
 const invites = db.collection('invites')
 const reminderSettings = db.collection('reminder_settings')
 const userPreferences = db.collection('user_preferences')
+const pageSize = 100
 
 function randomToken () {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
@@ -48,6 +49,12 @@ async function assertFamilyMember (familyId, openid) {
   }
 }
 
+function displayMemberName (member, viewerOpenid) {
+  if (member.openid === viewerOpenid) return '我'
+  // 旧版本将所有成员名称都写成“我”，在读取时按身份回退，避免历史家庭继续显示错误名称。
+  return member.name && member.name !== '我' ? member.name : member.role || '家人'
+}
+
 async function buildFamily (familyId, openid) {
   const familyResult = await families.doc(familyId).get()
   const memberResult = await members.where({ familyId }).get()
@@ -63,13 +70,25 @@ async function buildFamily (familyId, openid) {
     id: family._id,
     members: memberResult.data.map(member => ({
       id: member._id,
-      name: member.openid === openid ? '我' : member.name || member.role || '家人',
+      name: displayMemberName(member, openid),
       role: member.role || '家人',
       joinedAt: member.joinedAt || Date.now(),
       isOwner: member.openid === family.ownerOpenid,
       isSelf: member.openid === openid
     }))
   }
+}
+
+async function removeCollectionItems (collection, query) {
+  let removed = 0
+  while (true) {
+    const result = await query.limit(pageSize).get()
+    if (result.data.length === 0) break
+    await Promise.all(result.data.map(item => collection.doc(item._id).remove()))
+    removed += result.data.length
+    if (result.data.length < pageSize) break
+  }
+  return removed
 }
 
 async function createFamily (openid, babyName, babyInfo = {}) {
@@ -90,7 +109,7 @@ async function createFamily (openid, babyName, babyInfo = {}) {
     data: {
       familyId,
       openid,
-      name: '我',
+      name: '家人',
       role: '家人',
       joinedAt: now,
       isOwner: true
@@ -155,6 +174,8 @@ async function updateMyRole (event, openid) {
   await members.doc(member._id).update({
     data: {
       role,
+      // 仅修复没有名称或由旧版本写入“我”的成员；未来增加昵称时不覆盖真实名称。
+      ...(!member.name || member.name === '我' ? { name: role } : {}),
       updatedAt: Date.now()
     }
   })
@@ -174,7 +195,7 @@ async function removeFamilyMember (event, openid) {
   }
 
   await members.doc(event.memberId).remove()
-  await invites.where({ familyId: event.familyId }).remove()
+  await removeCollectionItems(invites, invites.where({ familyId: event.familyId }))
   await families.doc(event.familyId).update({
     data: {
       familyCode: await generateUniqueFamilyCode(),
@@ -208,7 +229,7 @@ async function joinFamily (event, openid) {
   if (event.token) {
     const inviteResult = await invites.where({ token: event.token }).limit(1).get()
     const invite = inviteResult.data[0]
-    if (!invite || invite.expiresAt < Date.now()) {
+    if (!invite || invite.used || invite.expiresAt < Date.now()) {
       throw new Error('邀请已失效')
     }
     familyId = invite.familyId
@@ -224,12 +245,26 @@ async function joinFamily (event, openid) {
       data: {
         familyId,
         openid,
-        name: '我',
+        name: role,
         role,
         joinedAt: Date.now(),
         isOwner: false
       }
     })
+  }
+
+  if (event.token) {
+    const inviteResult = await invites.where({ token: event.token }).limit(1).get()
+    const invite = inviteResult.data[0]
+    if (invite) {
+      await invites.doc(invite._id).update({
+        data: {
+          used: true,
+          usedBy: openid,
+          usedAt: Date.now()
+        }
+      })
+    }
   }
 
   return buildFamily(familyId, openid)
@@ -256,7 +291,7 @@ async function joinByFamilyCode (event, openid) {
       data: {
         familyId,
         openid,
-        name: '我',
+        name: role,
         role,
         joinedAt: Date.now(),
         isOwner: false
@@ -293,8 +328,7 @@ async function updateReminderSettings (event, openid) {
 
 async function clearReminderSettings (event, openid) {
   await assertFamilyMember(event.familyId, openid)
-  const existed = await reminderSettings.where({ familyId: event.familyId, openid }).get()
-  await Promise.all(existed.data.map(item => reminderSettings.doc(item._id).remove()))
+  await removeCollectionItems(reminderSettings, reminderSettings.where({ familyId: event.familyId, openid }))
   return { ok: true }
 }
 

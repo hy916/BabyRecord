@@ -31,8 +31,8 @@ function durationDetail (leftSeconds: number, rightSeconds: number) {
     : '0分'
   const sideLabel = (seconds: number) => {
     const minutes = Math.floor(seconds / 60)
-    const remainSeconds = seconds % 60
-    return `${minutes}分钟${remainSeconds > 0 ? `${remainSeconds}秒` : ''}`
+    const sideRemainSeconds = seconds % 60
+    return `${minutes}分钟${sideRemainSeconds > 0 ? `${sideRemainSeconds}秒` : ''}`
   }
   return `总时长${totalLabel} · 左${sideLabel(leftSeconds)} · 右${sideLabel(rightSeconds)}`
 }

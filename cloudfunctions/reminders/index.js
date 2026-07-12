@@ -14,6 +14,7 @@ const defaultReminderTemplateIds = {
   medicine: 'pGLPWj7vUGHOHh4M_R0rHjQcMZPLR4xHr2CJiuiUFBM'
 }
 const validMiniprogramStates = ['formal', 'trial', 'developer']
+const pageSize = 100
 
 function chinaNow (value) {
   const timestamp = value ? new Date(value).getTime() : Date.now()
@@ -68,6 +69,10 @@ function parseFeedTimestamp (record) {
   return new Date(`${date}T${time}:00+08:00`).getTime()
 }
 
+function recordTimeKey (record) {
+  return `${record?.date || ''} ${record?.time || ''}`
+}
+
 function formatDurationFromLast (lastTimestamp, currentTimestamp) {
   if (!lastTimestamp) return '暂无喂奶记录'
   const diffMinutes = Math.max(0, Math.floor((currentTimestamp - lastTimestamp) / 60000))
@@ -112,12 +117,32 @@ async function latestMedicineRecord (familyId) {
 
 async function latestRecord (familyId, type) {
   if (!familyId) return null
-  const result = await records
-    .where({ familyId, type })
-    .orderBy('createdAt', 'desc')
-    .limit(1)
-    .get()
-  return result.data[0] || null
+  let latest = null
+  let offset = 0
+
+  while (true) {
+    const result = await records
+      .where({ familyId, type })
+      .skip(offset)
+      .limit(pageSize)
+      .get()
+
+    for (const record of result.data) {
+      if (!latest) {
+        latest = record
+        continue
+      }
+      const timeOrder = recordTimeKey(record).localeCompare(recordTimeKey(latest))
+      if (timeOrder > 0 || (timeOrder === 0 && Number(record.createdAt || 0) > Number(latest.createdAt || 0))) {
+        latest = record
+      }
+    }
+
+    if (result.data.length < pageSize) break
+    offset += pageSize
+  }
+
+  return latest
 }
 
 function resolveTemplateId (setting, type) {
@@ -211,21 +236,29 @@ exports.main = async (event = {}) => {
   const nowMinutes = now.getUTCHours() * 60 + now.getUTCMinutes()
   const today = dateKey(now)
   const nowLabel = `${today} ${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}`
-  const result = await reminderSettings
-    .where({
-      enabled: true,
-      subscribeAccepted: true
-    })
-    .limit(100)
-    .get()
+  const allSettings = []
+  let offset = 0
+  while (true) {
+    const result = await reminderSettings
+      .where({
+        enabled: true,
+        subscribeAccepted: true
+      })
+      .skip(offset)
+      .limit(pageSize)
+      .get()
+    allSettings.push(...result.data)
+    if (result.data.length < pageSize) break
+    offset += pageSize
+  }
 
-  const dueSettings = result.data.filter(setting => {
+  const dueSettings = allSettings.filter(setting => {
     const diff = nowMinutes - minuteOfDay(setting.time)
     return diff >= 0 && diff < 5
   })
 
   const summary = {
-    total: result.data.length,
+    total: allSettings.length,
     due: dueSettings.length,
     sent: 0,
     failed: 0,

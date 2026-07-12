@@ -30,8 +30,8 @@ export function createDefaultReminderSettings (): ReminderSettings {
     subscribeAccepted: false,
     items: {
       feed: true,
-      diaper: true,
-      sleep: true,
+      diaper: false,
+      sleep: false,
       pump: false,
       food: false,
       temperature: false,

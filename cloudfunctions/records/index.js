@@ -10,6 +10,7 @@ const db = cloud.database()
 const records = db.collection('records')
 const members = db.collection('family_members')
 const recordDedupes = db.collection('record_dedupes')
+const pageSize = 100
 
 function assertOpenid (openid) {
   if (!openid) {
@@ -74,6 +75,42 @@ function normalizeRecordOutput (record) {
     ...record,
     id: record._id
   }
+}
+
+async function fetchAll (query) {
+  const items = []
+  let offset = 0
+  while (true) {
+    const result = await query.skip(offset).limit(pageSize).get()
+    items.push(...result.data)
+    if (result.data.length < pageSize) break
+    offset += pageSize
+  }
+  return items
+}
+
+async function removeByQuery (query) {
+  let removed = 0
+  while (true) {
+    const result = await query.limit(pageSize).get()
+    if (result.data.length === 0) break
+    await Promise.all(result.data.map(item => records.doc(item._id).remove()))
+    removed += result.data.length
+    if (result.data.length < pageSize) break
+  }
+  return removed
+}
+
+async function removeDedupeByFamily (familyId) {
+  let removed = 0
+  while (true) {
+    const result = await recordDedupes.where({ familyId }).limit(pageSize).get()
+    if (result.data.length === 0) break
+    await Promise.all(result.data.map(item => recordDedupes.doc(item._id).remove()))
+    removed += result.data.length
+    if (result.data.length < pageSize) break
+  }
+  return removed
 }
 
 async function saveRecord (event, openid) {
@@ -165,12 +202,9 @@ async function deleteRecord (event, openid) {
 
 async function listRecords (event, openid) {
   await getCurrentMember(event.familyId, openid)
-  const result = await records
-    .where({ familyId: event.familyId })
-    .limit(100)
-    .get()
+  const data = await fetchAll(records.where({ familyId: event.familyId }))
   const seen = new Set()
-  return result.data
+  return data
     .sort((a, b) => {
       const dateOrder = `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`)
       return dateOrder || b.createdAt - a.createdAt
@@ -195,8 +229,9 @@ exports.main = async (event) => {
   if (action === 'list') return { records: await listRecords(event, OPENID) }
   if (action === 'removeAllForFamily') {
     await getCurrentMember(event.familyId, OPENID)
-    await recordDedupes.where({ familyId: event.familyId }).remove()
-    return records.where({ familyId: event.familyId }).remove()
+    const dedupesRemoved = await removeDedupeByFamily(event.familyId)
+    const recordsRemoved = await removeByQuery(records.where({ familyId: event.familyId }))
+    return { dedupesRemoved, recordsRemoved }
   }
 
   throw new Error(`未知记录操作：${action}`)

@@ -65,7 +65,15 @@
   overscroll-behavior: contain;
 }
 
+.modal-backdrop {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+}
+
 .baby-editor {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 60vh;
   max-height: 60vh;
@@ -312,12 +320,6 @@
   overflow: hidden;
 }
 
-.family-panel-backdrop {
-  position: absolute;
-  z-index: 0;
-  inset: 0;
-}
-
 .family-panel .editor-title {
   flex: 0 0 auto;
 }
@@ -384,6 +386,8 @@
 }
 
 .reminder-panel {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 60vh;
   max-height: 60vh;
@@ -421,6 +425,8 @@
 }
 
 .data-panel {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 60vh;
   max-height: 60vh;
