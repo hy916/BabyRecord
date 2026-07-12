@@ -1343,7 +1343,7 @@
 }
 
 .history-card {
-  height: 128rpx;
+  min-height: 128rpx;
   margin: 0 16rpx 18rpx;
   padding: 0 24rpx 0 18rpx;
   border: 1rpx solid rgba(226, 230, 236, 0.86);
@@ -1354,6 +1354,13 @@
   box-shadow:
     0 14rpx 28rpx rgba(36, 48, 64, 0.09),
     0 4rpx 8rpx rgba(36, 48, 64, 0.05);
+}
+
+.history-card--with-note {
+  height: auto;
+  padding-top: 18rpx;
+  padding-bottom: 18rpx;
+  align-items: center;
 }
 
 .history-card--highlight {
@@ -1389,6 +1396,10 @@
   overflow: hidden;
 }
 
+.history-card--with-note .history-main {
+  max-height: none;
+}
+
 .history-note {
   display: block;
   max-width: 390rpx;
@@ -1414,6 +1425,7 @@
 
 .history-meta {
   width: 138rpx;
+  min-height: 92rpx;
   display: flex;
   flex-direction: column;
   align-items: flex-end;

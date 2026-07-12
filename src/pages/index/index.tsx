@@ -1462,7 +1462,7 @@ export default function Index () {
         {visibleRecords.length > 0 ? (
           displayedRecords.map(record => (
             <View
-              className={`history-card ${highlightRecordId === record.id ? 'history-card--highlight' : ''}`}
+              className={`history-card ${record.note ? 'history-card--with-note' : ''} ${highlightRecordId === record.id ? 'history-card--highlight' : ''}`}
               key={record.id}
               onClick={() => openRecordDetail(record)}
             >
