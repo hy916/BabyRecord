@@ -62,14 +62,13 @@
   justify-content: center;
   padding: 40rpx;
   background: rgba(0, 0, 0, 0.32);
-  touch-action: none;
   overscroll-behavior: contain;
 }
 
 .baby-editor {
   width: 100%;
-  height: 720rpx;
-  max-height: 82vh;
+  height: 60vh;
+  max-height: 60vh;
   box-sizing: border-box;
   padding: 42rpx 34rpx 30rpx;
   border-radius: 22rpx;
@@ -81,6 +80,7 @@
 }
 
 .baby-editor .tabs {
+  flex: 0 0 auto;
   margin: 0 0 26rpx;
 }
 
@@ -91,6 +91,19 @@
   box-sizing: border-box;
   padding-right: 26rpx;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  &::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+    -webkit-appearance: none;
+    background: transparent;
+  }
+}
+
+.baby-editor .editor-actions {
+  flex: 0 0 auto;
 }
 
 .editor-title {
@@ -284,9 +297,11 @@
 }
 
 .family-panel {
+  position: relative;
+  z-index: 1;
   width: 100%;
-  height: 82vh;
-  max-height: 82vh;
+  height: 60vh;
+  max-height: 60vh;
   box-sizing: border-box;
   padding: 42rpx 34rpx 30rpx;
   border-radius: 22rpx;
@@ -295,6 +310,16 @@
   background: #fff;
   box-shadow: 0 18rpx 46rpx rgba(0, 0, 0, 0.16);
   overflow: hidden;
+}
+
+.family-panel-backdrop {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+}
+
+.family-panel .editor-title {
+  flex: 0 0 auto;
 }
 
 .settings-row {
@@ -360,20 +385,76 @@
 
 .reminder-panel {
   width: 100%;
+  height: 60vh;
+  max-height: 60vh;
+  box-sizing: border-box;
   padding: 42rpx 34rpx 30rpx;
   border-radius: 22rpx;
+  display: flex;
+  flex-direction: column;
   background: #fff;
   box-shadow: 0 18rpx 46rpx rgba(0, 0, 0, 0.16);
+  overflow: hidden;
+}
+
+.reminder-panel .editor-title {
+  flex: 0 0 auto;
+}
+
+.reminder-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  &::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+    -webkit-appearance: none;
+    background: transparent;
+  }
+}
+
+.reminder-panel .editor-actions {
+  flex: 0 0 auto;
 }
 
 .data-panel {
   width: 100%;
-  max-height: 82vh;
+  height: 60vh;
+  max-height: 60vh;
+  box-sizing: border-box;
   padding: 42rpx 34rpx 30rpx;
   border-radius: 22rpx;
+  display: flex;
+  flex-direction: column;
   background: #fff;
   box-shadow: 0 18rpx 46rpx rgba(0, 0, 0, 0.16);
+  overflow: hidden;
+}
+
+.data-panel .editor-title {
+  flex: 0 0 auto;
+}
+
+.data-scroll {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  &::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+    -webkit-appearance: none;
+    background: transparent;
+  }
+}
+
+.data-panel .editor-actions {
+  flex: 0 0 auto;
 }
 
 .data-hero {
@@ -809,6 +890,7 @@
 }
 
 .family-tabs {
+  flex: 0 0 auto;
   display: flex;
   border-bottom: 2rpx solid #f0f0f0;
   margin-bottom: 24rpx;
@@ -847,7 +929,6 @@
 .family-tab-content {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
 }
 
 .family-panel .editor-actions {

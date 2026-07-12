@@ -9,7 +9,11 @@ const reminderSettings = db.collection('reminder_settings')
 const reminderLogs = db.collection('reminder_logs')
 const families = db.collection('families')
 const records = db.collection('records')
-const defaultReminderTemplateId = 'Xp1-dElxNG-SH_86m8Er-Jj11lrlCtZhF6wZnXtT_9E'
+const defaultReminderTemplateIds = {
+  feed: 'Xp1-dElxNG-SH_86m8Er-Jj11lrlCtZhF6wZnXtT_9E',
+  medicine: 'pGLPWj7vUGHOHh4M_R0rHjQcMZPLR4xHr2CJiuiUFBM'
+}
+const validMiniprogramStates = ['formal', 'trial', 'developer']
 
 function chinaNow (value) {
   const timestamp = value ? new Date(value).getTime() : Date.now()
@@ -29,18 +33,19 @@ function minuteOfDay (time) {
   return hour * 60 + minute
 }
 
-async function alreadySent (openid, date, time) {
-  const result = await reminderLogs.where({ openid, date, time }).limit(1).get()
+async function alreadySent (openid, date, time, type) {
+  const result = await reminderLogs.where({ openid, date, time, type }).limit(1).get()
   return result.data.length > 0
 }
 
-async function markSent (setting, date) {
+async function markSent (setting, date, type) {
   await reminderLogs.add({
     data: {
       familyId: setting.familyId,
       openid: setting.openid,
       date,
       time: setting.time,
+      type,
       createdAt: Date.now()
     }
   })
@@ -98,21 +103,49 @@ function feedTypeLabel (record) {
 }
 
 async function latestFeedRecord (familyId) {
+  return latestRecord(familyId, 'feed')
+}
+
+async function latestMedicineRecord (familyId) {
+  return latestRecord(familyId, 'medicine')
+}
+
+async function latestRecord (familyId, type) {
   if (!familyId) return null
   const result = await records
-    .where({ familyId, type: 'feed' })
+    .where({ familyId, type })
     .orderBy('createdAt', 'desc')
     .limit(1)
     .get()
   return result.data[0] || null
 }
 
-async function sendReminder (setting, nowLabel, today, currentTimestamp) {
-  const templateId = setting.templateId || process.env.RECORD_REMINDER_TEMPLATE_ID || defaultReminderTemplateId
-  if (!setting.items?.feed) return { skipped: true }
-  if (await alreadySent(setting.openid, today, setting.time)) return { skipped: true }
+function resolveTemplateId (setting, type) {
+  if (setting.templateIds?.[type]) return setting.templateIds[type]
+  if (type === 'feed') return setting.templateId || process.env.RECORD_REMINDER_TEMPLATE_ID || defaultReminderTemplateIds.feed
+  if (type === 'medicine') return process.env.MEDICINE_REMINDER_TEMPLATE_ID || defaultReminderTemplateIds.medicine
+  return ''
+}
 
-  const babyName = await familyName(setting.familyId)
+function resolveMiniprogramState () {
+  return validMiniprogramStates.includes(process.env.MINIPROGRAM_STATE)
+    ? process.env.MINIPROGRAM_STATE
+    : 'formal'
+}
+
+function medicineDoseLabel (record) {
+  if (!record) return '按医嘱'
+  const dosage = Number(record.meta?.dosage || 0)
+  const unit = record.meta?.unit || ''
+  if (dosage > 0) return `${dosage}${unit}`
+  return '按医嘱'
+}
+
+async function sendFeedReminder (setting, nowLabel, today, currentTimestamp, babyName) {
+  const templateId = resolveTemplateId(setting, 'feed')
+  if (!templateId || !setting.items?.feed) return { skipped: true }
+  if (await alreadySent(setting.openid, today, setting.time, 'feed')) return { skipped: true }
+
   const lastFeed = await latestFeedRecord(setting.familyId)
   const lastFeedTimestamp = parseFeedTimestamp(lastFeed)
   const lastTime = lastFeed ? `${lastFeed.date} ${lastFeed.time}` : nowLabel
@@ -120,6 +153,7 @@ async function sendReminder (setting, nowLabel, today, currentTimestamp) {
     touser: setting.openid,
     templateId,
     page: 'pages/index/index',
+    miniprogramState: resolveMiniprogramState(),
     data: {
       time1: { value: lastTime },
       thing2: { value: formatDurationFromLast(lastFeedTimestamp, currentTimestamp).slice(0, 20) },
@@ -128,8 +162,47 @@ async function sendReminder (setting, nowLabel, today, currentTimestamp) {
       thing5: { value: `${babyName}该喂奶啦，记得记录宝宝状态`.slice(0, 20) }
     }
   })
-  await markSent(setting, today)
+  await markSent(setting, today, 'feed')
   return { skipped: false }
+}
+
+async function sendMedicineReminder (setting, nowLabel, today, babyName) {
+  const templateId = resolveTemplateId(setting, 'medicine')
+  if (!templateId || !setting.items?.medicine) return { skipped: true }
+  if (await alreadySent(setting.openid, today, setting.time, 'medicine')) return { skipped: true }
+
+  const lastMedicine = await latestMedicineRecord(setting.familyId)
+  const medicineName = String(lastMedicine?.meta?.name || '按医嘱用药')
+  const dose = medicineDoseLabel(lastMedicine)
+  await cloud.openapi.subscribeMessage.send({
+    touser: setting.openid,
+    templateId,
+    page: 'pages/medicine/index',
+    miniprogramState: resolveMiniprogramState(),
+    data: {
+      thing1: { value: medicineName.slice(0, 20) },
+      time2: { value: nowLabel },
+      thing3: { value: dose.slice(0, 20) },
+      thing6: { value: babyName.slice(0, 20) },
+      thing5: { value: String(lastMedicine?.note || '记得按时服药').slice(0, 20) }
+    }
+  })
+  await markSent(setting, today, 'medicine')
+  return { skipped: false }
+}
+
+async function sendReminder (setting, nowLabel, today, currentTimestamp) {
+  const babyName = await familyName(setting.familyId)
+  const tasks = []
+  if (setting.items?.feed) tasks.push(sendFeedReminder(setting, nowLabel, today, currentTimestamp, babyName))
+  if (setting.items?.medicine) tasks.push(sendMedicineReminder(setting, nowLabel, today, babyName))
+  if (tasks.length === 0) return { sent: 0, skipped: 1 }
+  const results = await Promise.all(tasks)
+  return results.reduce((summary, result) => {
+    if (result.skipped) summary.skipped += 1
+    else summary.sent += 1
+    return summary
+  }, { sent: 0, skipped: 0 })
 }
 
 exports.main = async (event = {}) => {
@@ -162,8 +235,8 @@ exports.main = async (event = {}) => {
   for (const setting of dueSettings) {
     try {
       const sent = await sendReminder(setting, nowLabel, today, currentTimestamp)
-      if (sent.skipped) summary.skipped += 1
-      else summary.sent += 1
+      summary.skipped += sent.skipped
+      summary.sent += sent.sent
     } catch (error) {
       console.error('发送订阅提醒失败', setting._id, error)
       summary.failed += 1

@@ -34,25 +34,35 @@
 
 ## 订阅消息提醒
 
-1. 在微信公众平台创建一次性订阅消息模板。当前喂奶提醒模板 ID：
+1. 在微信公众平台创建一次性订阅消息模板。当前已接入两个提醒模板：
 
    ```text
-   Xp1-dElxNG-SH_86m8Er-Jj11lrlCtZhF6wZnXtT_9E
+   喂奶提醒：Xp1-dElxNG-SH_86m8Er-Jj11lrlCtZhF6wZnXtT_9E
+   吃药提醒：pGLPWj7vUGHOHh4M_R0rHjQcMZPLR4xHr2CJiuiUFBM
    ```
 
-2. 小程序构建已默认使用上面的模板 ID。如需覆盖，可写入构建环境变量 `TARO_APP_RECORD_REMINDER_TEMPLATE_ID`，例如：
+2. 小程序构建已默认使用上面的模板 ID。如需覆盖，可写入构建环境变量：
 
    ```bash
-   TARO_APP_RECORD_REMINDER_TEMPLATE_ID=你的模板ID npm run build:weapp
+   TARO_APP_RECORD_REMINDER_TEMPLATE_ID=你的喂奶模板ID \
+   TARO_APP_MEDICINE_REMINDER_TEMPLATE_ID=你的吃药模板ID npm run build:weapp
    ```
 
-3. `reminders` 云函数发送时默认使用以下模板字段：
+3. `reminders` 云函数发送喂奶提醒时默认使用以下模板字段：
 
    - `time1`：上次时间
    - `thing2`：距离上次
    - `character_string3`：上次容量
    - `phrase4`：上次类型
    - `thing5`：温馨提示
+
+   吃药提醒使用以下模板字段：
+
+   - `thing1`：药品
+   - `time2`：时间
+   - `thing3`：剂量
+   - `thing6`：服用人
+   - `thing5`：备注
 
    如果你在公众平台选择的字段名不同，需要同步修改 `cloudfunctions/reminders/index.js` 里的 `data` 字段。
 
@@ -71,6 +81,8 @@
    ```
 
    微信开发者工具中可在云函数配置里添加触发器，也可以使用云开发控制台配置。云函数会按 `reminder_settings` 中用户保存的时间发送，并写入 `reminder_logs` 防止同一天同一时间重复发送。
+
+5. 测试体验版或开发版提醒时，给 `reminders` 云函数配置环境变量 `MINIPROGRAM_STATE=trial` 或 `MINIPROGRAM_STATE=developer`。正式发布时可删除该变量，或设置为 `formal`。
 
 ## 数据库权限
 

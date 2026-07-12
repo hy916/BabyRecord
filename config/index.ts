@@ -72,7 +72,8 @@ export default defineConfig<'webpack5'>(async (merge) => {
       "@tarojs/plugin-generator"
     ],
     defineConstants: {
-      RECORD_REMINDER_TEMPLATE_ID: JSON.stringify(process.env.TARO_APP_RECORD_REMINDER_TEMPLATE_ID || 'Xp1-dElxNG-SH_86m8Er-Jj11lrlCtZhF6wZnXtT_9E')
+      RECORD_REMINDER_TEMPLATE_ID: JSON.stringify(process.env.TARO_APP_RECORD_REMINDER_TEMPLATE_ID || 'Xp1-dElxNG-SH_86m8Er-Jj11lrlCtZhF6wZnXtT_9E'),
+      MEDICINE_REMINDER_TEMPLATE_ID: JSON.stringify(process.env.TARO_APP_MEDICINE_REMINDER_TEMPLATE_ID || 'pGLPWj7vUGHOHh4M_R0rHjQcMZPLR4xHr2CJiuiUFBM')
     },
     copy: {
       patterns: [

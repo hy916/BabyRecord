@@ -187,6 +187,7 @@
 }
 
 .bar-slot {
+  position: relative;
   height: 100%;
   padding: 0 7rpx;
   display: flex;
@@ -200,6 +201,57 @@
   min-height: 0;
   border-radius: 6rpx 6rpx 0 0;
   background: #ef6aa8;
+  transition: background 0.2s, box-shadow 0.2s;
+}
+
+.bar-slot--active .bar {
+  background: #d14585;
+  box-shadow: 0 0 12rpx rgba(209, 69, 133, 0.45);
+}
+
+.bar-value-label {
+  position: absolute;
+  top: -32rpx;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 20rpx;
+  font-weight: 800;
+  color: #d14585;
+  white-space: nowrap;
+  z-index: 2;
+}
+
+.chart-tooltip {
+  margin-top: 16rpx;
+  padding: 18rpx 24rpx;
+  border-radius: 8rpx;
+  background: #fcebf2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.chart-tooltip-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4rpx;
+}
+
+.chart-tooltip-date {
+  color: #4d5968;
+  font-size: 26rpx;
+  font-weight: 800;
+}
+
+.chart-tooltip-count {
+  color: #9aa2ad;
+  font-size: 22rpx;
+}
+
+.chart-tooltip-value {
+  color: #e74391;
+  font-size: 32rpx;
+  font-weight: 800;
 }
 
 .chart-empty {

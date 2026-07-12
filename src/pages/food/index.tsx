@@ -3,7 +3,8 @@ import { Text, View } from '@tarojs/components'
 import Taro, { useRouter } from '@tarojs/taro'
 import { Card, DateTimeRow, NoteCard, PageShell, SelectRow } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
-import { DateTimeValue, nowDateTime, saveRecord, updateRecord } from '../../utils/records'
+import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
+import { dateTimeFromVoiceParams } from '../../utils/voice-date-time'
 import './index.scss'
 
 const foods = [
@@ -33,16 +34,20 @@ export default function FoodPage () {
   const editingRecord = getEditRecord(editId, 'food')
   const detailParts = (editingRecord?.detail || '').split(' · ')
   const voiceParams = !editingRecord ? router.params : {}
+  const voiceDateTime = dateTimeFromVoiceParams(voiceParams)
   const initialFoodType = String(editingRecord?.meta?.foodType || detailParts[0] || voiceParams.foodType || '谷物')
-  const initialReaction = String(editingRecord?.meta?.reaction || reactions.find(([, label]) => editingRecord?.detail.includes(label))?.[1] || '喜欢')
+  const initialReaction = String(editingRecord?.meta?.reaction || reactions.find(([, label]) => editingRecord?.detail.includes(label))?.[1] || voiceParams.reaction || '喜欢')
   const initialAmount = String(editingRecord?.meta?.amount || detailParts[1]?.match(/\d+(?:\.\d+)?/)?.[0] || voiceParams.amount || '5')
   const initialUnit = String(editingRecord?.meta?.unit || unitOptions.find(item => detailParts[1]?.includes(item)) || voiceParams.unit || '克 (g)')
+  const foodAmountOptions = amountOptions.includes(initialAmount)
+    ? amountOptions
+    : [...amountOptions, initialAmount].sort((a, b) => Number(a) - Number(b))
   const [foodType, setFoodType] = useState(initialFoodType)
   const [reaction, setReaction] = useState(initialReaction)
-  const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : nowDateTime())
+  const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : voiceDateTime)
   const [amount, setAmount] = useState(initialAmount)
   const [unit, setUnit] = useState(initialUnit)
-  const [note, setNote] = useState(editingRecord?.note || '')
+  const [note, setNote] = useState(editingRecord?.note || String(voiceParams.note || ''))
   const isEditing = Boolean(editingRecord)
   const save = async () => {
     const nextRecord = {
@@ -90,7 +95,7 @@ export default function FoodPage () {
             ))}
           </View>
         </View>
-        <SelectRow label='食量' options={amountOptions} initial={Math.max(0, amountOptions.indexOf(initialAmount))} onChange={setAmount} />
+        <SelectRow label='食量' options={foodAmountOptions} initial={Math.max(0, foodAmountOptions.indexOf(initialAmount))} onChange={setAmount} />
         <SelectRow label='单位' options={unitOptions} initial={Math.max(0, unitOptions.indexOf(initialUnit))} onChange={setUnit} last />
       </Card>
 

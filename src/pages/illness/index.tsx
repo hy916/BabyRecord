@@ -3,7 +3,8 @@ import { Text, View } from '@tarojs/components'
 import Taro, { useRouter } from '@tarojs/taro'
 import { Card, DateTimeRow, NoteCard, PageShell, SelectRow } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
-import { DateTimeValue, nowDateTime, saveRecord, updateRecord } from '../../utils/records'
+import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
+import { dateTimeFromVoiceParams } from '../../utils/voice-date-time'
 import './index.scss'
 
 const symptoms = ['发热', '咳嗽', '流鼻涕', '腹泻', '呕吐', '皮疹', '其他']
@@ -15,11 +16,20 @@ export default function IllnessPage () {
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'illness')
   const voiceParams = !editingRecord ? router.params : {}
-  const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : nowDateTime())
+  const voiceDateTime = dateTimeFromVoiceParams(voiceParams)
+  const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : voiceDateTime)
   const [symptom, setSymptom] = useState(String(editingRecord?.meta?.symptom || voiceParams.symptom || '发热'))
-  const [severity, setSeverity] = useState(String(editingRecord?.meta?.severity || '轻微'))
-  const [temperature, setTemperature] = useState(editingRecord?.meta?.temperature ? `${editingRecord.meta.temperature}°C` : voiceParams.temperature ? `${voiceParams.temperature}°C` : '未测量')
-  const [note, setNote] = useState(editingRecord?.note || '')
+  const [severity, setSeverity] = useState(String(editingRecord?.meta?.severity || voiceParams.severity || '轻微'))
+  const initialTemperature = editingRecord?.meta?.temperature ? `${editingRecord.meta.temperature}°C` : voiceParams.temperature ? `${voiceParams.temperature}°C` : '未测量'
+  const temperatureOptions = temperatures.includes(initialTemperature)
+    ? temperatures
+    : [...temperatures, initialTemperature].sort((a, b) => {
+        if (a === '未测量') return -1
+        if (b === '未测量') return 1
+        return Number.parseFloat(a) - Number.parseFloat(b)
+      })
+  const [temperature, setTemperature] = useState(initialTemperature)
+  const [note, setNote] = useState(editingRecord?.note || String(voiceParams.note || ''))
   const isEditing = Boolean(editingRecord)
 
   const save = async () => {
@@ -50,7 +60,7 @@ export default function IllnessPage () {
         <View className='illness-grid'>
           {severities.map(item => <View key={item} className={`illness-choice ${severity === item ? 'illness-choice--active' : ''}`} onClick={() => setSeverity(item)}>{item}</View>)}
         </View>
-        <SelectRow label='体温' options={temperatures} initial={Math.max(0, temperatures.indexOf(temperature))} onChange={setTemperature} last />
+        <SelectRow label='体温' options={temperatureOptions} initial={Math.max(0, temperatureOptions.indexOf(temperature))} onChange={setTemperature} last />
       </Card>
       <NoteCard placeholder='记录持续时间、用药情况、就医结果和宝宝精神状态等' initialValue={note} onChange={setNote} />
     </PageShell>

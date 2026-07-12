@@ -3,7 +3,8 @@ import { Input, Text, View } from '@tarojs/components'
 import Taro, { useRouter } from '@tarojs/taro'
 import { Card, DateTimeRow, NoteCard, PageShell, SelectRow } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
-import { DateTimeValue, nowDateTime, saveRecord, updateRecord } from '../../utils/records'
+import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
+import { dateTimeFromVoiceParams } from '../../utils/voice-date-time'
 import './index.scss'
 
 const doses = ['第 1 剂', '第 2 剂', '第 3 剂', '加强剂', '其他']
@@ -13,11 +14,12 @@ export default function VaccinePage () {
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'vaccine')
   const voiceParams = !editingRecord ? router.params : {}
-  const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : nowDateTime())
+  const voiceDateTime = dateTimeFromVoiceParams(voiceParams)
+  const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : voiceDateTime)
   const [vaccineName, setVaccineName] = useState(String(editingRecord?.meta?.vaccineName || voiceParams.vaccineName || ''))
-  const [dose, setDose] = useState(String(editingRecord?.meta?.dose || '第 1 剂'))
-  const [place, setPlace] = useState(String(editingRecord?.meta?.place || ''))
-  const [note, setNote] = useState(editingRecord?.note || '')
+  const [dose, setDose] = useState(String(editingRecord?.meta?.dose || voiceParams.dose || '第 1 剂'))
+  const [place, setPlace] = useState(String(editingRecord?.meta?.place || voiceParams.place || ''))
+  const [note, setNote] = useState(editingRecord?.note || String(voiceParams.note || ''))
   const isEditing = Boolean(editingRecord)
 
   const save = async () => {

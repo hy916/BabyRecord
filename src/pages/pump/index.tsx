@@ -17,11 +17,19 @@ export default function PumpPage () {
   const router = useRouter()
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'pump')
-  const voiceLeftMl = !editingRecord ? Number(router.params.leftMl || 0) : 0
-  const voiceRightMl = !editingRecord ? Number(router.params.rightMl || 0) : 0
+  const voiceParams = !editingRecord ? router.params : {}
+  const voiceLeftMl = Number(voiceParams.leftMl || 0)
+  const voiceRightMl = Number(voiceParams.rightMl || 0)
+  const defaultDateTime = nowDateTime()
+  const voiceDateTime: DateTimeValue = editingRecord
+    ? { date: editingRecord.date, time: editingRecord.time }
+    : {
+        date: /^\d{4}-\d{2}-\d{2}$/.test(String(voiceParams.date || '')) ? String(voiceParams.date) : defaultDateTime.date,
+        time: /^\d{2}:\d{2}$/.test(String(voiceParams.time || '')) ? String(voiceParams.time) : defaultDateTime.time
+      }
   const leftMl = Number(editingRecord?.meta?.leftMl || editingRecord?.detail.match(/左\s*(\d+(?:\.\d+)?)\s*mL/)?.[1] || voiceLeftMl || 0)
   const rightMl = Number(editingRecord?.meta?.rightMl || editingRecord?.detail.match(/右\s*(\d+(?:\.\d+)?)\s*mL/)?.[1] || voiceRightMl || 0)
-  const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : nowDateTime())
+  const [time, setTime] = useState<DateTimeValue>(voiceDateTime)
   const [left, setLeft] = useState(leftMl > 0 ? `${leftMl} mL` : '请选择奶量')
   const [right, setRight] = useState(rightMl > 0 ? `${rightMl} mL` : '请选择奶量')
   const [note, setNote] = useState(editingRecord?.note || '')

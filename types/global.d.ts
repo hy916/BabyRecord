@@ -13,6 +13,7 @@ declare module '*.sass';
 declare module '*.styl';
 
 declare const RECORD_REMINDER_TEMPLATE_ID: string;
+declare const MEDICINE_REMINDER_TEMPLATE_ID: string;
 
 declare namespace NodeJS {
   interface ProcessEnv {
@@ -26,5 +27,7 @@ declare namespace NodeJS {
      * @see https://taro-docs.jd.com/docs/next/env-mode-config#特殊环境变量-taro_app_id
      */
     TARO_APP_ID: string
+    /** 吃药提醒订阅消息模板 ID */
+    TARO_APP_MEDICINE_REMINDER_TEMPLATE_ID?: string
   }
 }

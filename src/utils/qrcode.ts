@@ -3,10 +3,10 @@
  * 支持任意文本（Byte 模式），自动选择版本，EC Level L
  */
 
-import qrcode from 'qrcode-generator'
+import createQrcode from 'qrcode-generator'
 
 export function generateQrMatrix (text: string): number[][] {
-  const qr = qrcode(0, 'L')
+  const qr = createQrcode(0, 'L')
   qr.addData(text)
   qr.make()
   const count = qr.getModuleCount()

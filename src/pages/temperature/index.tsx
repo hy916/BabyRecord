@@ -3,7 +3,8 @@ import { Text, View } from '@tarojs/components'
 import Taro, { useRouter } from '@tarojs/taro'
 import { Card, DateTimeRow, NoteCard, PageShell, SelectRow } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
-import { DateTimeValue, nowDateTime, saveRecord, updateRecord } from '../../utils/records'
+import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
+import { dateTimeFromVoiceParams } from '../../utils/voice-date-time'
 import './index.scss'
 
 const temperatures = ['35.8°C', '36.0°C', '36.2°C', '36.5°C', '36.8°C', '37.0°C', '37.2°C', '37.5°C', '38.0°C', '38.5°C', '39.0°C', '39.5°C']
@@ -22,14 +23,18 @@ export default function TemperaturePage () {
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'temperature')
   const voiceParams = !editingRecord ? router.params : {}
+  const voiceDateTime = dateTimeFromVoiceParams(voiceParams)
   const initialTemperature = editingRecord?.meta?.temperature
     ? `${editingRecord.meta.temperature}°C`
     : editingRecord?.detail.match(/\d+(?:\.\d+)?°C/)?.[0] || (voiceParams.temperature ? `${voiceParams.temperature}°C` : '36.5°C')
   const initialPart = String(editingRecord?.meta?.part || parts.find(item => editingRecord?.detail.includes(item)) || voiceParams.part || '腋下')
-  const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : nowDateTime())
+  const temperatureOptions = temperatures.includes(initialTemperature)
+    ? temperatures
+    : [...temperatures, initialTemperature].sort((a, b) => Number.parseFloat(a) - Number.parseFloat(b))
+  const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : voiceDateTime)
   const [part, setPart] = useState(initialPart)
   const [temperature, setTemperature] = useState(initialTemperature)
-  const [note, setNote] = useState(editingRecord?.note || '')
+  const [note, setNote] = useState(editingRecord?.note || String(voiceParams.note || ''))
   const isEditing = Boolean(editingRecord)
   const status = getTempStatus(temperature)
   const save = async () => {
@@ -66,8 +71,8 @@ export default function TemperaturePage () {
         <SelectRow label='测量部位' options={parts} initial={Math.max(0, parts.indexOf(initialPart))} onChange={setPart} />
         <SelectRow
           label='体温值'
-          options={temperatures}
-          initial={Math.max(0, temperatures.indexOf(initialTemperature))}
+          options={temperatureOptions}
+          initial={Math.max(0, temperatureOptions.indexOf(initialTemperature))}
           last
           onChange={setTemperature}
           status={<View className={status.className}>{status.label}</View>}

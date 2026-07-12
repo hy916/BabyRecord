@@ -3,7 +3,8 @@ import { View } from '@tarojs/components'
 import Taro, { useRouter } from '@tarojs/taro'
 import { DateTimeRow, NoteCard, PageShell, Card } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
-import { DateTimeValue, nowDateTime, saveRecord, updateRecord } from '../../utils/records'
+import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
+import { dateTimeFromVoiceParams } from '../../utils/voice-date-time'
 import './index.scss'
 
 export default function SleepPage () {
@@ -11,23 +12,25 @@ export default function SleepPage () {
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'sleep')
   const detailMatch = editingRecord?.detail.match(/(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})/)
-  const voiceSleepTime = !editingRecord ? (router.params.sleepTime as string | undefined) : undefined
-  const voiceWakeTime = !editingRecord ? (router.params.wakeTime as string | undefined) : undefined
+  const voiceParams = !editingRecord ? router.params : {}
+  const voiceDateTime = dateTimeFromVoiceParams(voiceParams)
+  const voiceSleepTime = voiceParams.sleepTime as string | undefined
+  const voiceWakeTime = voiceParams.wakeTime as string | undefined
   const initialSleepAt = editingRecord
     ? {
         date: String(editingRecord.meta?.sleepStartDate || editingRecord.date),
         time: String(editingRecord.meta?.sleepStartTime || detailMatch?.[1] || editingRecord.time)
       }
-    : (voiceSleepTime ? { ...nowDateTime(), time: voiceSleepTime } : nowDateTime())
+    : { ...voiceDateTime, time: voiceSleepTime || voiceDateTime.time }
   const initialWakeAt = (editingRecord && (editingRecord.meta?.sleepEndTime || detailMatch?.[2]))
     ? {
         date: String(editingRecord.meta?.sleepEndDate || editingRecord.date),
         time: String(editingRecord.meta?.sleepEndTime || detailMatch?.[2])
       }
-    : (voiceWakeTime ? { ...nowDateTime(), time: voiceWakeTime } : undefined)
+    : (voiceWakeTime ? { ...voiceDateTime, time: voiceWakeTime } : undefined)
   const [sleepAt, setSleepAt] = useState<DateTimeValue>(initialSleepAt)
   const [wakeAt, setWakeAt] = useState<DateTimeValue | undefined>(initialWakeAt)
-  const [note, setNote] = useState(editingRecord?.note || '')
+  const [note, setNote] = useState(editingRecord?.note || String(voiceParams.note || ''))
   const isEditing = Boolean(editingRecord)
   const save = async () => {
     const nextRecord = {

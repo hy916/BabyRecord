@@ -4,9 +4,17 @@ import { familyStorageKey, type FamilyInfo } from './family'
 import { RecordType } from './records'
 
 export const reminderStorageKey = 'baby-reminder-settings'
-export const reminderTemplateId = typeof RECORD_REMINDER_TEMPLATE_ID === 'string'
+export const feedReminderTemplateId = typeof RECORD_REMINDER_TEMPLATE_ID === 'string'
   ? RECORD_REMINDER_TEMPLATE_ID
   : ''
+export const medicineReminderTemplateId = typeof MEDICINE_REMINDER_TEMPLATE_ID === 'string'
+  ? MEDICINE_REMINDER_TEMPLATE_ID
+  : ''
+export const reminderTemplateId = feedReminderTemplateId
+export const reminderTemplateIds: Partial<Record<RecordType, string>> = {
+  feed: feedReminderTemplateId,
+  medicine: medicineReminderTemplateId
+}
 
 export type ReminderSettings = {
   enabled: boolean
@@ -63,7 +71,8 @@ export async function syncReminderSettingsToCloud (familyId: string, settings: R
       action: 'updateReminderSettings',
       familyId,
       settings: normalizeReminderSettings(settings),
-      templateId: reminderTemplateId
+      templateId: feedReminderTemplateId,
+      templateIds: reminderTemplateIds
     })
     return true
   } catch (error) {
@@ -87,11 +96,12 @@ export async function clearCloudReminderSettings (familyId: string) {
   }
 }
 
-export async function requestReminderSubscription () {
-  if (!reminderTemplateId) {
+export async function requestReminderSubscription (types: RecordType[] = ['feed']) {
+  const tmplIds = Array.from(new Set(types.map(type => reminderTemplateIds[type]).filter((id): id is string => Boolean(id))))
+  if (tmplIds.length === 0) {
     Taro.showModal({
       title: '缺少订阅消息模板',
-      content: '请先在微信公众平台配置喂奶提醒订阅消息模板，或通过 TARO_APP_RECORD_REMINDER_TEMPLATE_ID 覆盖模板 ID。',
+      content: '请先在微信公众平台配置提醒订阅消息模板，或通过构建环境变量覆盖模板 ID。',
       showCancel: false,
       confirmColor: '#f75b9c'
     })
@@ -100,9 +110,13 @@ export async function requestReminderSubscription () {
 
   try {
     const result = await Taro.requestSubscribeMessage({
-      tmplIds: [reminderTemplateId]
+      tmplIds
     } as unknown as Parameters<typeof Taro.requestSubscribeMessage>[0])
-    return result[reminderTemplateId] === 'accept'
+    const accepted = tmplIds.every(id => result[id] === 'accept')
+    if (!accepted) {
+      Taro.showToast({ title: '未允许订阅提醒', icon: 'none' })
+    }
+    return accepted
   } catch (error) {
     console.warn('记录提醒订阅授权失败', error)
     Taro.showToast({ title: '订阅授权未完成', icon: 'none' })
@@ -131,7 +145,7 @@ export function saveFeedingReminderSettings (time: string, subscribeAccepted = t
 }
 
 export async function enableFeedingReminderSubscription (time?: string) {
-  const accepted = await requestReminderSubscription()
+  const accepted = await requestReminderSubscription(['feed'])
   if (!accepted) return false
 
   saveFeedingReminderSettings(time || getReminderSettings().time, true)

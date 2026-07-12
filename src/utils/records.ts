@@ -83,9 +83,13 @@ export function nowDateTime (): DateTimeValue {
 
 export function getRecords (): BabyRecord[] {
   const records = Taro.getStorageSync<BabyRecord[]>(recordsStorageKey)
-  return Array.isArray(records)
-    ? sortRecords(records)
-    : []
+  if (!Array.isArray(records)) return []
+
+  const normalized = records.map(normalizeLegacyBreastDetail)
+  if (normalized.some((record, index) => record !== records[index])) {
+    Taro.setStorageSync(recordsStorageKey, sortRecords(normalized).slice(0, 100))
+  }
+  return sortRecords(normalized)
 }
 
 function sortRecords (records: BabyRecord[]) {
@@ -96,7 +100,21 @@ function sortRecords (records: BabyRecord[]) {
 }
 
 function cacheRecords (records: BabyRecord[]) {
-  Taro.setStorageSync(recordsStorageKey, sortRecords(records).slice(0, 100))
+  Taro.setStorageSync(recordsStorageKey, sortRecords(records.map(normalizeLegacyBreastDetail)).slice(0, 100))
+}
+
+function normalizeLegacyBreastDetail (record: BabyRecord): BabyRecord {
+  const isBreastFeed = record.type === 'feed' && (record.meta?.feedKind === 'breast' || record.title.includes('母乳亲喂'))
+  if (!isBreastFeed || !/[左右]\d+:\d{2}/.test(record.detail)) return record
+
+  return {
+    ...record,
+    detail: record.detail.replace(/([左右])(\d+):(\d{2})/g, (_match, side, minuteText, secondText) => {
+      const minutes = Number(minuteText)
+      const seconds = Number(secondText)
+      return `${side}${minutes}分钟${seconds > 0 ? `${seconds}秒` : ''}`
+    })
+  }
 }
 
 function toTimestamp (value: unknown) {
@@ -110,12 +128,12 @@ function toTimestamp (value: unknown) {
 }
 
 function normalizeRecord (record: CloudRecord): BabyRecord {
-  return {
+  return normalizeLegacyBreastDetail({
     ...record,
     id: record.id || record._id || `${Date.now()}-${Math.random().toString(16).slice(2)}`,
     createdAt: toTimestamp(record.createdAt),
     updatedAt: record.updatedAt ? toTimestamp(record.updatedAt) : undefined
-  }
+  })
 }
 
 function getCurrentRecorder () {

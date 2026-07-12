@@ -31,19 +31,27 @@ export default function DiaperPage () {
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'diaper')
   const detail = editingRecord?.detail || ''
-  const voiceStatus = !editingRecord ? (router.params.status as string | undefined) : undefined
+  const voiceParams = !editingRecord ? router.params : {}
+  const voiceStatus = voiceParams.status as string | undefined
+  const defaultDateTime = nowDateTime()
+  const voiceDateTime: DateTimeValue = editingRecord
+    ? { date: editingRecord.date, time: editingRecord.time }
+    : {
+        date: /^\d{4}-\d{2}-\d{2}$/.test(String(voiceParams.date || '')) ? String(voiceParams.date) : defaultDateTime.date,
+        time: /^\d{2}:\d{2}$/.test(String(voiceParams.time || '')) ? String(voiceParams.time) : defaultDateTime.time
+      }
   const initialStatus = editingRecord
     ? String(editingRecord.meta?.diaperStatus || (detail.includes('小便+大便') ? 'both' : detail.includes('大便') ? 'stool' : 'pee'))
     : (voiceStatus || 'both')
-  const initialPeeColor = String(editingRecord?.meta?.peeColor || detail.match(/尿色([^ ·]+)/)?.[1] || '正常')
+  const initialPeeColor = String(editingRecord?.meta?.peeColor || detail.match(/尿色([^ ·]+)/)?.[1] || voiceParams.peeColor || '正常')
   const initialStoolTag = String(editingRecord?.meta?.stoolTag || stoolTags.find(tag => detail.includes(tag)) || '膏状')
   const initialStoolColor = String(editingRecord?.meta?.stoolColor || stoolColors.find(([, color]) => detail.includes(color))?.[1] || '黄色')
   const [status, setStatus] = useState(initialStatus)
   const [peeColor, setPeeColor] = useState(initialPeeColor)
   const [stoolTag, setStoolTag] = useState(initialStoolTag)
   const [stoolColor, setStoolColor] = useState(initialStoolColor)
-  const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : nowDateTime())
-  const [note, setNote] = useState(editingRecord?.note || '')
+  const [time, setTime] = useState<DateTimeValue>(voiceDateTime)
+  const [note, setNote] = useState(editingRecord?.note || String(voiceParams.note || ''))
   const showPee = status === 'pee' || status === 'both'
   const showStool = status === 'stool' || status === 'both'
   const statusLabel = status === 'pee' ? '小便' : status === 'stool' ? '大便' : '小便+大便'

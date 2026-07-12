@@ -279,6 +279,7 @@ async function updateReminderSettings (event, openid) {
     items: settings.items || {},
     subscribeAccepted: Boolean(settings.subscribeAccepted),
     templateId: event.templateId || '',
+    templateIds: event.templateIds || {},
     updatedAt: now
   }
   const existed = await reminderSettings.where({ familyId: event.familyId, openid }).limit(1).get()

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Image, ScrollView, Text, View } from '@tarojs/components'
-import { useDidShow } from '@tarojs/taro'
+import Taro, { useDidShow } from '@tarojs/taro'
 import { getCachedFamily } from '../../utils/family'
 import { iconForRecordType } from '../../utils/icons'
 import { BabyRecord, RecordType, fetchRecordsFromCloud, formatDateLabel, getRecords, pad, todayValue, watchFamilyRecords } from '../../utils/records'
@@ -14,7 +14,7 @@ type ReportRange = 7 | 30
 
 type ChartPoint = { key: string; label: string; value: number }
 
-const categories: Array<{ key: RecordType, label: string }> = [
+const allCategories: Array<{ key: RecordType, label: string }> = [
   { key: 'feed', label: '喂奶' },
   { key: 'sleep', label: '睡眠' },
   { key: 'diaper', label: '换尿布' },
@@ -25,6 +25,8 @@ const categories: Array<{ key: RecordType, label: string }> = [
   { key: 'vaccine', label: '疫苗' },
   { key: 'illness', label: '生病' }
 ]
+const quickActionOrderStorageKey = 'baby-quick-action-order'
+const quickActionTypesStorageKey = 'baby-quick-action-types'
 
 const feedMetrics: Array<{ key: FeedMetric, label: string }> = [
   { key: 'feedCount', label: '次数' },
@@ -49,6 +51,31 @@ const diaperFilters: Array<{ key: DiaperFilter, label: string }> = [
   { key: 'dry', label: '干爽' }
 ]
 const reportRanges: Array<{ key: ReportRange, label: string }> = [{ key: 7, label: '近 7 天' }, { key: 30, label: '近 30 天' }]
+
+function getQuickReportCategories () {
+  const allTypes = allCategories.map(item => item.key)
+  const storedOrder = Taro.getStorageSync<unknown>(quickActionOrderStorageKey)
+  const validOrder = Array.isArray(storedOrder)
+    ? storedOrder.reduce<RecordType[]>((result, type) => {
+      if (allTypes.includes(type as RecordType) && !result.includes(type as RecordType)) result.push(type as RecordType)
+      return result
+    }, [])
+    : []
+  const order = [...validOrder, ...allTypes.filter(type => !validOrder.includes(type))]
+  const storedTypes = Taro.getStorageSync<unknown>(quickActionTypesStorageKey)
+  const selectedTypes = Array.isArray(storedTypes)
+    ? storedTypes.reduce<RecordType[]>((result, type) => {
+      if (order.includes(type as RecordType) && !result.includes(type as RecordType)) result.push(type as RecordType)
+      return result
+    }, [])
+    : []
+  const quickTypes = selectedTypes.length > 0 ? selectedTypes : order.slice(0, 6)
+
+  return order
+    .filter(type => quickTypes.includes(type))
+    .map(type => allCategories.find(item => item.key === type))
+    .filter((item): item is { key: RecordType, label: string } => Boolean(item))
+}
 
 function parseLocalDate (date: string) {
   const [year, month, day] = date.split('-').map(Number)
@@ -158,24 +185,39 @@ function summary (records: BabyRecord[], category: RecordType) {
   return `${records.length} 次`
 }
 
+function dayDisplay (point: ChartPoint) {
+  if (point.label === '今天' || point.label === '昨天') return point.label
+  const [, m, d] = point.key.split('-')
+  return `${Number(m)}月${Number(d)}日`
+}
+
 export default function ReportPage () {
   const [records, setRecords] = useState<BabyRecord[]>([])
-  const [category, setCategory] = useState<RecordType>('feed')
+  const [categories, setCategories] = useState(() => getQuickReportCategories())
+  const [category, setCategory] = useState<RecordType>(() => getQuickReportCategories()[0]?.key || 'feed')
   const [feedMetric, setFeedMetric] = useState<FeedMetric>('feedCount')
   const [sleepMetric, setSleepMetric] = useState<SleepMetric>('sleepDuration')
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('all')
   const [diaperFilter, setDiaperFilter] = useState<DiaperFilter>('all')
   const [reportRange, setReportRange] = useState<ReportRange>(7)
+  const [selectedBar, setSelectedBar] = useState<string | null>(null)
   const family = getCachedFamily()
   const familyId = family?.cloudReady ? family.id : ''
 
-  useDidShow(() => setRecords(getRecords()))
+  useDidShow(() => {
+    setRecords(getRecords())
+    const nextCategories = getQuickReportCategories()
+    setCategories(nextCategories)
+    setCategory(current => nextCategories.some(item => item.key === current) ? current : nextCategories[0]?.key || 'feed')
+  })
   useEffect(() => {
     if (!familyId) return undefined
     void fetchRecordsFromCloud(familyId).then(setRecords)
     const watcher = watchFamilyRecords(familyId, setRecords)
     return () => { void watcher?.close() }
   }, [familyId])
+
+  useEffect(() => { setSelectedBar(null) }, [category, feedMetric, sleepMetric, feedFilter, diaperFilter, reportRange])
 
   const activeRecords = useMemo(() => records.filter(record => {
     if (record.type !== category) return false
@@ -193,6 +235,8 @@ export default function ReportPage () {
   const periodRecords = activeRecords.filter(record => days.some(day => day.key === record.date)).slice(0, 20)
   const total = periodRecords.length
   const hasData = points.some(point => point.value > 0)
+  const selectedPoint = selectedBar ? points.find(p => p.key === selectedBar) : null
+  const selectedDayRecords = selectedPoint ? activeRecords.filter(r => r.date === selectedPoint.key) : []
   const activeCategory = categories.find(item => item.key === category)?.label || ''
 
   const changeCategory = (next: RecordType) => {
@@ -230,10 +274,28 @@ export default function ReportPage () {
           <View className='chart-plot'>
             {!hasData && <View className='chart-empty'>暂无统计数据</View>}
             <View className='chart-bars' style={{ gridTemplateColumns: `repeat(${points.length}, 1fr)` }}>
-              {points.map(point => <View className='bar-slot' key={point.key}><View className='bar' style={{ height: `${Math.max(point.value ? 10 : 0, (point.value / maxValue) * 100)}%` }} /></View>)}
+              {points.map(point => (
+                <View
+                  className={`bar-slot ${selectedBar === point.key ? 'bar-slot--active' : ''}`}
+                  key={point.key}
+                  onClick={() => setSelectedBar(selectedBar === point.key ? null : point.key)}
+                >
+                  {selectedBar === point.key && point.value > 0 && <Text className='bar-value-label'>{point.value}</Text>}
+                  <View className='bar' style={{ height: `${Math.max(point.value ? 10 : 0, (point.value / maxValue) * 100)}%` }} />
+                </View>
+              ))}
             </View>
           </View>
           <View className={`chart-axis ${reportRange === 30 ? 'chart-axis--dense' : ''}`} style={{ gridTemplateColumns: `repeat(${points.length}, 1fr)` }}>{points.map(point => <Text key={point.key}>{point.label}</Text>)}</View>
+          {selectedPoint && (
+            <View className='chart-tooltip'>
+              <View className='chart-tooltip-info'>
+                <Text className='chart-tooltip-date'>{dayDisplay(selectedPoint)}</Text>
+                <Text className='chart-tooltip-count'>{selectedDayRecords.length} 条记录</Text>
+              </View>
+              <Text className='chart-tooltip-value'>{selectedPoint.value} {unit}</Text>
+            </View>
+          )}
         </View>
 
         <Text className='recent-title'>最近记录</Text>

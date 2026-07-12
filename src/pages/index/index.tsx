@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, Image, Input, Picker, Switch, Text, View } from '@tarojs/components'
+import { Button, Image, Input, Picker, ScrollView, Switch, Text, View } from '@tarojs/components'
 import Taro, { useDidShow, useLoad, useShareAppMessage } from '@tarojs/taro'
 import { babyStorageKey, isBabyInfoComplete } from '../../utils/baby'
 import { cacheFamily, createFamilyInvite, ensureCloudFamily, familyStorageKey, fetchCloudQuickActionConfig, joinFamilyByCode, joinFamilyByInvite, removeCloudFamilyMember, syncQuickActionConfigToCloud, updateCloudFamilyBaby, updateCloudFamilyMemberRole, type FamilyBabyInfo, type FamilyInfo } from '../../utils/family'
@@ -105,7 +105,7 @@ const gestationalDayOptions = Array.from({ length: 7 }, (_, index) => `${index}�
 const deliveryTypes: BabyInfo['deliveryType'][] = ['顺产', '剖腹产']
 const familyRoles = ['爸爸', '妈妈', '爷爷奶奶', '外公外婆', '其他家人']
 const caregiverRoles = ['爸爸', '妈妈', '爷爷', '奶奶', '外公', '外婆', '其他']
-const reminderRecordTypes: RecordType[] = ['feed', 'diaper', 'sleep', 'pump', 'food', 'temperature', 'medicine', 'vaccine', 'illness']
+const reminderRecordTypes: RecordType[] = ['feed', 'medicine']
 const defaultQuickActionOrder = actionTemplates.map(item => item.recordType)
 const defaultQuickActionTypes = defaultQuickActionOrder.slice(0, 6)
 const customQuickIconTypes: RecordType[] = ['medicine', 'vaccine', 'illness']
@@ -1014,7 +1014,7 @@ export default function Index () {
     }
 
     const subscribeAccepted = reminderDraft.enabled
-      ? await requestReminderSubscription()
+      ? await requestReminderSubscription(activeTypes)
       : false
     if (reminderDraft.enabled && !subscribeAccepted) return
 
@@ -1025,8 +1025,19 @@ export default function Index () {
     setReminderSettings(next)
     setReminderDraft(next)
     saveReminderSettings(next)
-    if (familyCloudReady && family.id) {
-      void syncReminderSettingsToCloud(family.id, next)
+    if (next.enabled) {
+      const targetFamily = familyCloudReady && family.id
+        ? family
+        : await ensureCloudFamily(ensureFamily(baby.name), baby.name, isBabyInfoComplete(baby) ? toFamilyBabyInfo(baby) : undefined)
+      if (targetFamily?.cloudReady && targetFamily.id) {
+        saveFamily(targetFamily)
+        setFamilyCloudReady(true)
+        await syncReminderSettingsToCloud(targetFamily.id, next)
+      } else {
+        Taro.showToast({ title: '云端未就绪，暂无法发送提醒', icon: 'none' })
+      }
+    } else if (familyCloudReady && family.id) {
+      await syncReminderSettingsToCloud(family.id, next)
     }
     setShowReminderPanel(false)
     Taro.showToast({ title: next.enabled ? '订阅提醒已开启' : '提醒已关闭', icon: 'success' })
@@ -1496,7 +1507,7 @@ export default function Index () {
           const t = (event as any).changedTouches
           const endY = t && t[0] ? t[0].clientY : 0
           if (touchStartY - endY > 30) setQuickExpanded(true)
-          if (endY - touchStartY > 30) setQuickExpanded(false)
+          if (endY - touchStartY > 30) collapseQuickPanel()
         }}
         onTouchCancel={voiceState !== 'idle' ? undefined : () => {
           if (!fabGestureRef.current) finishQuickDrag()
@@ -1589,36 +1600,38 @@ export default function Index () {
       {showDataPanel && (
 		        <View className='editor-mask' catchMove>
 	          <View className='data-panel'>
-	            <Text className='editor-title'>数据迁移</Text>
-	            <View className='data-hero'>
-	              <View>
-	                <Text className='data-kicker'>当前本地数据</Text>
-	                <Text className='data-title'>{records.length}条记录</Text>
-	              </View>
-	              <Text className='data-badge'>{baby.name || '宝宝'}</Text>
-	            </View>
-	            <Text className='data-tip'>导出备份可在其他账号导入；医生摘要会生成便于阅读的文本记录。</Text>
-	            <View className='data-actions'>
-	              <View className='data-action data-action--primary' onClick={exportBackup}>
-	                <Text className='data-action-title'>导出完整备份</Text>
-	                <Text className='data-action-desc'>JSON 文件，可重新导入</Text>
-	              </View>
-	              <View className='data-action data-action--green' onClick={exportDoctorSummary}>
-	                <Text className='data-action-title'>导出医生查看</Text>
-	                <Text className='data-action-desc'>TXT 摘要，按时间列出记录</Text>
-	              </View>
-	              <View className='data-action' onClick={importFromFile}>
-	                <Text className='data-action-title'>选择文件导入</Text>
-	                <Text className='data-action-desc'>选择之前导出的 JSON 备份</Text>
-	              </View>
-	              <View className='data-action' onClick={importFromClipboard}>
-	                <Text className='data-action-title'>从剪贴板导入</Text>
-	                <Text className='data-action-desc'>粘贴完整备份内容</Text>
-	              </View>
-	            </View>
-	            <View className='editor-actions'>
-	              <View className='editor-btn editor-btn--ghost' onClick={() => setShowDataPanel(false)}>关闭</View>
-	            </View>
+            <Text className='editor-title'>数据迁移</Text>
+            <View className='data-scroll'>
+            <View className='data-hero'>
+              <View>
+                <Text className='data-kicker'>当前本地数据</Text>
+                <Text className='data-title'>{records.length}条记录</Text>
+              </View>
+              <Text className='data-badge'>{baby.name || '宝宝'}</Text>
+            </View>
+            <Text className='data-tip'>导出备份可在其他账号导入；医生摘要会生成便于阅读的文本记录。</Text>
+            <View className='data-actions'>
+              <View className='data-action data-action--primary' onClick={exportBackup}>
+                <Text className='data-action-title'>导出完整备份</Text>
+                <Text className='data-action-desc'>JSON 文件，可重新导入</Text>
+              </View>
+              <View className='data-action data-action--green' onClick={exportDoctorSummary}>
+                <Text className='data-action-title'>导出医生查看</Text>
+                <Text className='data-action-desc'>TXT 摘要，按时间列出记录</Text>
+              </View>
+              <View className='data-action' onClick={importFromFile}>
+                <Text className='data-action-title'>选择文件导入</Text>
+                <Text className='data-action-desc'>选择之前导出的 JSON 备份</Text>
+              </View>
+              <View className='data-action' onClick={importFromClipboard}>
+                <Text className='data-action-title'>从剪贴板导入</Text>
+                <Text className='data-action-desc'>粘贴完整备份内容</Text>
+              </View>
+            </View>
+            </View>
+            <View className='editor-actions'>
+              <View className='editor-btn editor-btn--ghost' onClick={() => setShowDataPanel(false)}>关闭</View>
+            </View>
 	          </View>
 	        </View>
 	      )}
@@ -1627,6 +1640,7 @@ export default function Index () {
         <View className='editor-mask' catchMove>
           <View className='reminder-panel'>
             <Text className='editor-title'>订阅消息提醒</Text>
+            <View className='reminder-scroll'>
             <View className='reminder-hero'>
               <View>
                 <Text className='reminder-kicker'>微信订阅消息</Text>
@@ -1669,7 +1683,8 @@ export default function Index () {
               </View>
             </View>
 
-            <Text className='reminder-tip'>开启后会申请微信订阅消息授权。需要在微信公众平台配置提醒模板 ID，并由云端定时任务按提醒时间发送。</Text>
+            <Text className='reminder-tip'>当前已接入喂奶和吃药提醒模板。开启后会申请微信订阅消息授权，并由云端定时任务按提醒时间发送。</Text>
+            </View>
 
             <View className='editor-actions'>
               <View className='editor-btn editor-btn--ghost' onClick={() => setShowReminderPanel(false)}>取消</View>
@@ -1680,7 +1695,8 @@ export default function Index () {
       )}
 
       {showFamilyPanel && (
-        <View className='editor-mask' catchMove>
+        <View className='editor-mask editor-mask--family'>
+          <View className='family-panel-backdrop' catchMove />
           <View className='family-panel'>
             <Text className='editor-title'>家庭记录</Text>
 
@@ -1697,7 +1713,7 @@ export default function Index () {
             </View>
 
             {familyTab === 0 && (
-              <View className='family-tab-content'>
+              <ScrollView className='family-tab-content' scrollY enableFlex showScrollbar={false}>
                 <View className='family-hero'>
                   <View>
                     <Text className='family-kicker'>当前家庭</Text>
@@ -1790,11 +1806,11 @@ export default function Index () {
                 </View>
 
                 <Text className='family-tip'>通过微信分享打开邀请后，家人会加入同一个家庭记录入口。记录会同步到微信云开发，并在家人设备上实时刷新。</Text>
-              </View>
+              </ScrollView>
             )}
 
             {familyTab === 1 && (
-              <View className='family-tab-content'>
+              <ScrollView className='family-tab-content' scrollY enableFlex showScrollbar={false}>
                 <View className='family-scan-section'>
                   <Text className='family-scan-desc'>扫描对方分享的家庭二维码，即可加入对方的记录家庭。</Text>
                   <View className='invite-box join-role-box'>
@@ -1812,11 +1828,11 @@ export default function Index () {
                     </Picker>
                   </View>
                 </View>
-              </View>
+              </ScrollView>
             )}
 
             {familyTab === 2 && (
-              <View className='family-tab-content'>
+              <ScrollView className='family-tab-content' scrollY enableFlex showScrollbar={false}>
                 <View className='family-code-input-section'>
                   <Text className='family-code-hint'>请输入对方分享的6位家庭号</Text>
                   <View className='invite-box join-role-box'>
@@ -1846,7 +1862,7 @@ export default function Index () {
                     }}
                   />
                 </View>
-              </View>
+              </ScrollView>
             )}
 
             <View className='editor-actions'>
@@ -2032,10 +2048,6 @@ export default function Index () {
                 ) : null}
               </View>
             </View>
-            <View className='editor-actions'>
-              <View className='editor-btn editor-btn--ghost' onClick={() => setShowEditor(false)}>取消</View>
-              <View className='editor-btn' onClick={saveBaby}>保存</View>
-            </View>
               </View>
             ) : (
               <View className='editor-tab-content'>
@@ -2059,12 +2071,21 @@ export default function Index () {
                   <Text className='settings-text'>联系客服</Text>
                   <Text className='settings-chevron'>›</Text>
                 </Button>
-                <View className='editor-actions'>
-                  <View className='editor-btn editor-btn--ghost' onClick={() => setShowEditor(false)}>关闭</View>
-                  <View className='editor-btn editor-btn--danger' onClick={clearCache}>清除所有数据</View>
-                </View>
               </View>
             )}
+            <View className='editor-actions'>
+              {editorTab === 'profile' ? (
+                <>
+                  <View className='editor-btn editor-btn--ghost' onClick={() => setShowEditor(false)}>取消</View>
+                  <View className='editor-btn' onClick={saveBaby}>保存</View>
+                </>
+              ) : (
+                <>
+                  <View className='editor-btn editor-btn--ghost' onClick={() => setShowEditor(false)}>关闭</View>
+                  <View className='editor-btn editor-btn--danger' onClick={clearCache}>清除所有数据</View>
+                </>
+              )}
+            </View>
           </View>
         </View>
       )}

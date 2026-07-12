@@ -29,7 +29,12 @@ function durationDetail (leftSeconds: number, rightSeconds: number) {
   const totalLabel = totalMinutes > 0 || remainSeconds > 0
     ? `${totalMinutes}分${remainSeconds > 0 ? `${remainSeconds}秒` : ''}`
     : '0分'
-  return `总时长${totalLabel} · 左${formatDuration(leftSeconds)} · 右${formatDuration(rightSeconds)}`
+  const sideLabel = (seconds: number) => {
+    const minutes = Math.floor(seconds / 60)
+    const remainSeconds = seconds % 60
+    return `${minutes}分钟${remainSeconds > 0 ? `${remainSeconds}秒` : ''}`
+  }
+  return `总时长${totalLabel} · 左${sideLabel(leftSeconds)} · 右${sideLabel(rightSeconds)}`
 }
 
 function feedKindFromRecord (record?: { title: string; meta?: Record<string, string | number | boolean | undefined> }) {
@@ -41,8 +46,10 @@ function feedKindFromRecord (record?: { title: string; meta?: Record<string, str
 }
 
 function durationSecondsFromDetail (detail: string, side: '左' | '右') {
-  const match = detail.match(new RegExp(`${side}(\\d{2}):(\\d{2})`))
-  return match ? Number(match[1]) * 60 + Number(match[2]) : 0
+  const clockMatch = detail.match(new RegExp(`${side}(\\d{2}):(\\d{2})`))
+  if (clockMatch) return Number(clockMatch[1]) * 60 + Number(clockMatch[2])
+  const readableMatch = detail.match(new RegExp(`${side}(\\d+)分钟(?:(\\d+)秒)?`))
+  return readableMatch ? Number(readableMatch[1]) * 60 + Number(readableMatch[2] || 0) : 0
 }
 
 export default function FeedPage () {
@@ -51,16 +58,31 @@ export default function FeedPage () {
   const editingRecord = getEditRecord(editId, 'feed')
   const editFeedKind = feedKindFromRecord(editingRecord)
   const voiceParams = !editingRecord ? router.params : {}
+  const defaultDateTime = nowDateTime()
+  const voiceDateTime: DateTimeValue = editingRecord
+    ? { date: editingRecord.date, time: editingRecord.time }
+    : {
+        date: /^\d{4}-\d{2}-\d{2}$/.test(String(voiceParams.date || '')) ? String(voiceParams.date) : defaultDateTime.date,
+        time: /^\d{2}:\d{2}$/.test(String(voiceParams.time || '')) ? String(voiceParams.time) : defaultDateTime.time
+      }
   const initial = editingRecord ? editFeedKind : String(voiceParams.tab || router.params.tab || 'formula')
   const voiceAmountMl = voiceParams.amountMl ? Number(voiceParams.amountMl) : 0
   const editingAmountMl = Number(editingRecord?.meta?.amountMl || Number.parseFloat(editingRecord?.detail || '')) || (voiceAmountMl || 150)
   const milkInitial = Math.max(0, Math.min(milkOptions.length - 1, Math.round(editingAmountMl / 5) - 1))
   const [active, setActive] = useState(tabs.some(item => item.key === initial) ? initial : 'formula')
-  const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : nowDateTime())
+  const [time, setTime] = useState<DateTimeValue>(voiceDateTime)
   const [milk, setMilk] = useState(`${editingAmountMl} mL`)
   const [note, setNote] = useState(editingRecord?.note || '')
-  const [breastMode, setBreastMode] = useState<'auto' | 'manual'>((editingRecord && editFeedKind === 'breast') || (voiceParams.tab === 'breast') ? 'manual' : 'auto')
-  const [activeSide, setActiveSide] = useState<'left' | 'right' | null>(null)
+  const initialBreastMode = editingRecord && editFeedKind === 'breast'
+    ? 'manual'
+    : voiceParams.breastMode === 'auto' || voiceParams.breastMode === 'manual'
+      ? voiceParams.breastMode
+      : voiceParams.tab === 'breast' ? 'manual' : 'auto'
+  const initialActiveSide = !editingRecord && initial === 'breast' && initialBreastMode === 'auto' && (voiceParams.startSide === 'left' || voiceParams.startSide === 'right')
+    ? voiceParams.startSide
+    : null
+  const [breastMode, setBreastMode] = useState<'auto' | 'manual'>(initialBreastMode)
+  const [activeSide, setActiveSide] = useState<'left' | 'right' | null>(initialActiveSide)
   const [leftSeconds, setLeftSeconds] = useState(Number(editingRecord?.meta?.leftSeconds || 0) || durationSecondsFromDetail(editingRecord?.detail || '', '左') || (voiceParams.leftMinutes ? Number(voiceParams.leftMinutes) * 60 : 0))
   const [rightSeconds, setRightSeconds] = useState(Number(editingRecord?.meta?.rightSeconds || 0) || durationSecondsFromDetail(editingRecord?.detail || '', '右') || (voiceParams.rightMinutes ? Number(voiceParams.rightMinutes) * 60 : 0))
   const [reminderTime, setReminderTime] = useState(() => getReminderSettings().time)
