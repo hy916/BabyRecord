@@ -1371,6 +1371,43 @@
   font-weight: 700;
 }
 
+.timeline-title {
+  flex: 0 1 auto;
+  min-width: 72rpx;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.record-display-toggle {
+  height: 48rpx;
+  margin-left: 2rpx;
+  padding: 4rpx;
+  border: 1rpx solid #e4e8ed;
+  border-radius: 24rpx;
+  display: flex;
+  align-items: center;
+  background: #fff;
+}
+
+.record-display-toggle__item {
+  min-width: 66rpx;
+  height: 38rpx;
+  padding: 0 12rpx;
+  border-radius: 19rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #8d96a2;
+  font-size: 21rpx;
+  font-weight: 700;
+}
+
+.record-display-toggle__item--active {
+  background: #fcebf2;
+  color: #e74391;
+}
+
 .dot {
   width: 15rpx;
   height: 15rpx;
@@ -1409,6 +1446,10 @@
   padding-top: 18rpx;
   padding-bottom: 18rpx;
   align-items: center;
+}
+
+.history-card--compact {
+  min-height: 112rpx;
 }
 
 .history-card--highlight {

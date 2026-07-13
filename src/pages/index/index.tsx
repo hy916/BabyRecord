@@ -89,6 +89,7 @@ type BabyDataPackage = {
 }
 
 type StatRange = 'today' | 'yesterday' | 'all'
+type RecordDisplayMode = 'compact' | 'detail'
 
 const statRanges: Array<{ key: StatRange, label: string }> = [
   { key: 'today', label: '今日' },
@@ -99,6 +100,7 @@ const statRanges: Array<{ key: StatRange, label: string }> = [
 const quickActionOrderStorageKey = 'baby-quick-action-order'
 const quickActionTypesStorageKey = 'baby-quick-action-types'
 const quickActionColumnsStorageKey = 'baby-quick-action-columns'
+const recordDisplayModeStorageKey = 'baby-record-display-mode'
 const genders: BabyInfo['gender'][] = ['男', '女']
 const gestationalWeekOptions = Array.from({ length: 19 }, (_, index) => `${index + 24}周`)
 const gestationalDayOptions = Array.from({ length: 7 }, (_, index) => `${index}天`)
@@ -317,6 +319,84 @@ function isRecordType (type: unknown): type is RecordType {
   return defaultQuickActionOrder.includes(type as RecordType)
 }
 
+function normalizeRecordDisplayMode (value: unknown): RecordDisplayMode {
+  return value === 'compact' ? 'compact' : 'detail'
+}
+
+function formatCompactDuration (seconds: number) {
+  const minutes = Math.floor(seconds / 60)
+  const remainSeconds = seconds % 60
+  return `${minutes}分钟${remainSeconds > 0 ? `${remainSeconds}秒` : ''}`
+}
+
+function compactRecordSummary (record: BabyRecord) {
+  const detailParts = record.detail.split(' · ')
+  const fallback = detailParts[0] || record.detail || '已记录'
+
+  switch (record.type) {
+    case 'feed': {
+      const feedKind = String(record.meta?.feedKind || '')
+      if (feedKind === 'breast' || record.title.includes('亲喂')) {
+        const totalSeconds = Number(record.meta?.totalSeconds || 0)
+        const matched = record.detail.match(/总时长(\d+)(?:分|分钟)(?:(\d+)秒)?/)
+        const fallbackSeconds = matched ? Number(matched[1]) * 60 + Number(matched[2] || 0) : 0
+        return `${record.title}·总时长${formatCompactDuration(totalSeconds || fallbackSeconds)}`
+      }
+      const amount = Number(record.meta?.amountMl || 0)
+      return `${record.title}·${amount > 0 ? `${amount}mL` : fallback}`
+    }
+    case 'diaper': {
+      const status = String(record.meta?.diaperStatus || '')
+      const label = ({ pee: '小便', stool: '大便', both: '小便+大便', dry: '干爽' } as Record<string, string>)[status] || fallback
+      return `换尿布·${label}`
+    }
+    case 'sleep': {
+      const start = String(record.meta?.sleepStartTime || '')
+      const end = String(record.meta?.sleepEndTime || '')
+      if (!end) return '睡眠·进行中'
+      const [startHour, startMinute] = start.split(':').map(Number)
+      const [endHour, endMinute] = end.split(':').map(Number)
+      if (Number.isFinite(startHour) && Number.isFinite(startMinute) && Number.isFinite(endHour) && Number.isFinite(endMinute)) {
+        let minutes = endHour * 60 + endMinute - startHour * 60 - startMinute
+        if (minutes < 0) minutes += 24 * 60
+        return `睡眠·${formatMinutes(minutes)}`
+      }
+      return `睡眠·${fallback}`
+    }
+    case 'pump': {
+      const total = Number(record.meta?.totalMl || 0)
+      return `吸奶·总量${total > 0 ? `${total}mL` : fallback}`
+    }
+    case 'food': {
+      const type = String(record.meta?.foodType || fallback)
+      const amount = Number(record.meta?.amount || 0)
+      const unit = String(record.meta?.unit || '')
+      return `辅食·${type}${amount > 0 ? ` ${amount}${unit}` : ''}`
+    }
+    case 'temperature': {
+      const temperature = Number(record.meta?.temperature || 0)
+      const part = String(record.meta?.part || '')
+      return `体温·${temperature > 0 ? `${temperature.toFixed(1)}°C` : fallback}${part ? `（${part}）` : ''}`
+    }
+    case 'medicine': {
+      const name = String(record.meta?.name || fallback)
+      const dosage = Number(record.meta?.dosage || 0)
+      const unit = String(record.meta?.unit || '')
+      return `吃药·${name}${dosage > 0 ? ` ${dosage}${unit}` : ''}`
+    }
+    case 'vaccine': {
+      const name = String(record.meta?.vaccineName || fallback)
+      const dose = String(record.meta?.dose || '')
+      return `疫苗·${name}${dose ? ` ${dose}` : ''}`
+    }
+    case 'illness': {
+      const symptom = String(record.meta?.symptom || fallback)
+      const severity = String(record.meta?.severity || '')
+      return `生病·${symptom}${severity ? `（${severity}）` : ''}`
+    }
+  }
+}
+
 function normalizeImportedRecords (value: unknown): BabyRecord[] {
   if (!Array.isArray(value)) return []
 
@@ -432,6 +512,7 @@ export default function Index () {
   const [showDataPanel, setShowDataPanel] = useState(false)
   const [joinFamilyCode, setJoinFamilyCode] = useState('')
   const [recordDisplayCount, setRecordDisplayCount] = useState(5)
+  const [recordDisplayMode, setRecordDisplayMode] = useState<RecordDisplayMode>(() => normalizeRecordDisplayMode(Taro.getStorageSync(recordDisplayModeStorageKey)))
   const [records, setRecords] = useState<BabyRecord[]>([])
   const [pendingSyncCount, setPendingSyncCount] = useState(0)
   const [syncingRecords, setSyncingRecords] = useState(false)
@@ -467,6 +548,11 @@ export default function Index () {
     quickDraggingRef.current = false
     quickGridRectRef.current = null
     setDraggingQuickType(null)
+  }
+
+  const changeRecordDisplayMode = (mode: RecordDisplayMode) => {
+    setRecordDisplayMode(mode)
+    Taro.setStorageSync(recordDisplayModeStorageKey, mode)
   }
 
   const refreshPendingSyncCount = useCallback((familyId?: string) => {
@@ -1547,7 +1633,11 @@ export default function Index () {
 
         <View className='timeline-day'>
           <Text className='dot' />
-          <Text>{recordListTitle}</Text>
+          <Text className='timeline-title'>{recordListTitle}</Text>
+          <View className='record-display-toggle'>
+            <View className={`record-display-toggle__item ${recordDisplayMode === 'compact' ? 'record-display-toggle__item--active' : ''}`} onClick={() => changeRecordDisplayMode('compact')}>简约</View>
+            <View className={`record-display-toggle__item ${recordDisplayMode === 'detail' ? 'record-display-toggle__item--active' : ''}`} onClick={() => changeRecordDisplayMode('detail')}>详细</View>
+          </View>
         </View>
 
         {visibleRecords.length > 0 ? (
@@ -1556,18 +1646,18 @@ export default function Index () {
               <Text className='record-day-label'>{formatDateLabel(group.date)}</Text>
               {group.records.map(record => (
                 <View
-                  className={`history-card ${record.note ? 'history-card--with-note' : ''} ${highlightRecordId === record.id ? 'history-card--highlight' : ''}`}
+                  className={`history-card ${recordDisplayMode === 'compact' ? 'history-card--compact' : ''} ${record.note && recordDisplayMode === 'detail' ? 'history-card--with-note' : ''} ${highlightRecordId === record.id ? 'history-card--highlight' : ''}`}
                   key={record.id}
                   onClick={() => openRecordDetail(record)}
                 >
                   <Image className='history-icon' src={iconForRecordType(record.type)} mode='aspectFit' />
                   <View className='history-main'>
-                    <Text className='history-title'>{record.title} · {record.detail}</Text>
-                    {record.note ? <Text className='history-note'>{record.note}</Text> : null}
+                    <Text className='history-title'>{recordDisplayMode === 'compact' ? compactRecordSummary(record) : `${record.title} · ${record.detail}`}</Text>
+                    {record.note && recordDisplayMode === 'detail' ? <Text className='history-note'>{record.note}</Text> : null}
                   </View>
                   <View className='history-meta'>
                     <Text className='history-time'>{record.time}</Text>
-                    {record.authorRole ? <Text className='history-author'>由{record.authorRole}记录</Text> : null}
+                    {record.authorRole && recordDisplayMode === 'detail' ? <Text className='history-author'>{record.authorRole}记录</Text> : null}
                   </View>
                 </View>
               ))}

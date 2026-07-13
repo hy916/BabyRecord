@@ -12,7 +12,7 @@ export type SpeechResult = {
 
 export type SpeechState = 'idle' | 'recording' | 'processing'
 
-const minRecordingDurationMs = 3000
+const minRecordingDurationMs = 2000
 
 function isDevtools () {
   try {
@@ -96,7 +96,7 @@ class SpeechManager {
         const duration = typeof res.duration === 'number'
           ? res.duration
           : Date.now() - this.recordingStartedAt
-        if (duration <= minRecordingDurationMs) {
+        if (duration < minRecordingDurationMs) {
           this.setState('idle')
           resolve({ success: false, cancelled: true, error: '录音时间过短，已取消' })
           return

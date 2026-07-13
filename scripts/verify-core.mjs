@@ -85,6 +85,8 @@ assert.ok(reportSource.includes('report-insights'), '报表应展示日均、极
 assert.ok(indexSource.includes('stats-action--sync'), '首页应在统计报表行展示记录同步状态')
 assert.ok(indexSource.includes("itemList: ['合并到当前记录', '覆盖当前本机数据']"), '导入应支持合并和覆盖模式')
 assert.ok(indexSource.includes('record-day-group'), '首页记录应按日期分组展示')
+assert.ok(indexSource.includes("recordDisplayModeStorageKey = 'baby-record-display-mode'"), '记录列表展示模式应持久化')
+assert.ok(indexSource.includes('compactRecordSummary'), '简约记录模式应按类型展示核心信息')
 
 for (const functionName of requiredCloudFunctions) {
   execFileSync(process.execPath, ['--check', join(cloudDir, functionName, 'index.js')], { stdio: 'pipe' })
