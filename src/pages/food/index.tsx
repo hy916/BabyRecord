@@ -36,7 +36,7 @@ export default function FoodPage () {
   const voiceParams = !editingRecord ? router.params : {}
   const voiceDateTime = dateTimeFromVoiceParams(voiceParams)
   const initialFoodType = String(editingRecord?.meta?.foodType || detailParts[0] || voiceParams.foodType || '谷物')
-  const initialReaction = String(editingRecord?.meta?.reaction || reactions.find(([, label]) => editingRecord?.detail.includes(label))?.[1] || voiceParams.reaction || '喜欢')
+  const initialReaction = String(editingRecord?.meta?.reaction || reactions.find(([, label]) => editingRecord?.detail.includes(label))?.[1] || voiceParams.reaction || '')
   const initialAmount = String(editingRecord?.meta?.amount || detailParts[1]?.match(/\d+(?:\.\d+)?/)?.[0] || voiceParams.amount || '5')
   const initialUnit = String(editingRecord?.meta?.unit || unitOptions.find(item => detailParts[1]?.includes(item)) || voiceParams.unit || '克 (g)')
   const foodAmountOptions = amountOptions.includes(initialAmount)
@@ -54,10 +54,10 @@ export default function FoodPage () {
       type: 'food' as const,
       icon: '🥣',
       title: '辅食',
-      detail: `${foodType} · ${amount}${unit} · ${reaction}`,
+      detail: [foodType, `${amount}${unit}`, reaction].filter(Boolean).join(' · '),
       date: time.date,
       time: time.time,
-      meta: { foodType, amount: Number.parseFloat(amount) || 0, unit, reaction },
+      meta: { foodType, amount: Number.parseFloat(amount) || 0, unit, reaction: reaction || undefined },
       note
     }
     const saved = editingRecord

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Image, ScrollView, Text, View } from '@tarojs/components'
-import Taro, { useDidShow } from '@tarojs/taro'
+import { useDidShow } from '@tarojs/taro'
 import { getCachedFamily } from '../../utils/family'
 import { iconForRecordType } from '../../utils/icons'
 import { BabyRecord, RecordType, fetchRecordsFromCloud, formatDateLabel, getRecords, pad, todayValue, watchFamilyRecords } from '../../utils/records'
@@ -25,9 +25,6 @@ const allCategories: Array<{ key: RecordType, label: string }> = [
   { key: 'vaccine', label: '疫苗' },
   { key: 'illness', label: '生病' }
 ]
-const quickActionOrderStorageKey = 'baby-quick-action-order'
-const quickActionTypesStorageKey = 'baby-quick-action-types'
-
 const feedMetrics: Array<{ key: FeedMetric, label: string }> = [
   { key: 'feedCount', label: '次数' },
   { key: 'feedAmount', label: '奶量' },
@@ -52,31 +49,6 @@ const diaperFilters: Array<{ key: DiaperFilter, label: string }> = [
 ]
 const reportRanges: Array<{ key: ReportRange, label: string }> = [{ key: 7, label: '近 7 天' }, { key: 30, label: '近 30 天' }]
 
-function getQuickReportCategories () {
-  const allTypes = allCategories.map(item => item.key)
-  const storedOrder = Taro.getStorageSync<unknown>(quickActionOrderStorageKey)
-  const validOrder = Array.isArray(storedOrder)
-    ? storedOrder.reduce<RecordType[]>((result, type) => {
-      if (allTypes.includes(type as RecordType) && !result.includes(type as RecordType)) result.push(type as RecordType)
-      return result
-    }, [])
-    : []
-  const order = [...validOrder, ...allTypes.filter(type => !validOrder.includes(type))]
-  const storedTypes = Taro.getStorageSync<unknown>(quickActionTypesStorageKey)
-  const selectedTypes = Array.isArray(storedTypes)
-    ? storedTypes.reduce<RecordType[]>((result, type) => {
-      if (order.includes(type as RecordType) && !result.includes(type as RecordType)) result.push(type as RecordType)
-      return result
-    }, [])
-    : []
-  const quickTypes = selectedTypes.length > 0 ? selectedTypes : order.slice(0, 6)
-
-  return order
-    .filter(type => quickTypes.includes(type))
-    .map(type => allCategories.find(item => item.key === type))
-    .filter((item): item is { key: RecordType, label: string } => Boolean(item))
-}
-
 function parseLocalDate (date: string) {
   const [year, month, day] = date.split('-').map(Number)
   return new Date(year, month - 1, day)
@@ -95,6 +67,15 @@ function recentDays (range: ReportRange) {
       key: dateKey(date),
       label: index === range - 1 ? '今天' : index === range - 2 ? '昨天' : range === 30 && index % 5 !== 0 ? '' : `${date.getMonth() + 1}.${date.getDate()}`
     }
+  })
+}
+
+function previousDays (range: ReportRange) {
+  const today = parseLocalDate(todayValue())
+  return Array.from({ length: range }, (_, index) => {
+    const date = new Date(today)
+    date.setDate(today.getDate() - range * 2 + 1 + index)
+    return dateKey(date)
   })
 }
 
@@ -161,6 +142,8 @@ function chartValue (records: BabyRecord[], category: RecordType, feedMetric: Fe
   if (category === 'feed' && feedMetric === 'feedAmount') return sumMl(records)
   if (category === 'feed' && feedMetric === 'breastTime') return Math.round(records.reduce((sum, record) => sum + breastSeconds(record), 0) / 60)
   if (category === 'sleep' && sleepMetric === 'sleepDuration') return records.reduce((sum, record) => sum + sleepMinutes(record), 0)
+  if (category === 'pump') return sumMl(records)
+  if (category === 'food') return sumFoodGram(records)
   if (category === 'temperature') return records.reduce((max, record) => Math.max(max, Number(record.meta?.temperature || 0)), 0)
   return records.length
 }
@@ -169,20 +152,17 @@ function chartUnit (category: RecordType, feedMetric: FeedMetric, sleepMetric: S
   if (category === 'feed' && feedMetric === 'feedAmount') return 'mL'
   if (category === 'feed' && feedMetric === 'breastTime') return '分钟'
   if (category === 'sleep' && sleepMetric === 'sleepDuration') return '分钟'
+  if (category === 'pump') return 'mL'
+  if (category === 'food') return 'g'
   if (category === 'temperature') return '°C'
   return '次'
 }
 
-function summary (records: BabyRecord[], category: RecordType) {
-  if (category === 'feed') return `${sumMl(records)} mL`
-  if (category === 'sleep') return formatMinutes(records.reduce((sum, record) => sum + sleepMinutes(record), 0))
-  if (category === 'pump') return `${sumMl(records)} mL`
-  if (category === 'food') return `${sumFoodGram(records)} g`
-  if (category === 'temperature') {
-    const max = records.reduce((value, record) => Math.max(value, Number(record.meta?.temperature || 0)), 0)
-    return max ? `${max.toFixed(1)}°C` : '--'
-  }
-  return `${records.length} 次`
+function formatMetricValue (value: number, unit: string) {
+  if (!value) return '--'
+  if (unit === '分钟') return formatMinutes(Math.round(value))
+  if (unit === '°C') return `${value.toFixed(1)}°C`
+  return `${Number.isInteger(value) ? value : value.toFixed(1)} ${unit}`
 }
 
 function dayDisplay (point: ChartPoint) {
@@ -193,8 +173,7 @@ function dayDisplay (point: ChartPoint) {
 
 export default function ReportPage () {
   const [records, setRecords] = useState<BabyRecord[]>([])
-  const [categories, setCategories] = useState(() => getQuickReportCategories())
-  const [category, setCategory] = useState<RecordType>(() => getQuickReportCategories()[0]?.key || 'feed')
+  const [category, setCategory] = useState<RecordType>('feed')
   const [feedMetric, setFeedMetric] = useState<FeedMetric>('feedCount')
   const [sleepMetric, setSleepMetric] = useState<SleepMetric>('sleepDuration')
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('all')
@@ -206,9 +185,6 @@ export default function ReportPage () {
 
   useDidShow(() => {
     setRecords(getRecords())
-    const nextCategories = getQuickReportCategories()
-    setCategories(nextCategories)
-    setCategory(current => nextCategories.some(item => item.key === current) ? current : nextCategories[0]?.key || 'feed')
   })
   useEffect(() => {
     if (!familyId) return undefined
@@ -231,13 +207,27 @@ export default function ReportPage () {
     const dayRecords = activeRecords.filter(record => record.date === day.key)
     return { ...day, value: chartValue(dayRecords, category, feedMetric, sleepMetric) }
   })
+  const periodRecords = activeRecords.filter(record => days.some(day => day.key === record.date))
+  const recentRecords = periodRecords.slice(0, 20)
+  const previousPeriodKeys = previousDays(reportRange)
+  const previousPeriodRecords = activeRecords.filter(record => previousPeriodKeys.includes(record.date))
   const maxValue = Math.max(1, ...points.map(point => point.value))
-  const periodRecords = activeRecords.filter(record => days.some(day => day.key === record.date)).slice(0, 20)
   const total = periodRecords.length
+  const currentValue = chartValue(periodRecords, category, feedMetric, sleepMetric)
+  const previousValue = chartValue(previousPeriodRecords, category, feedMetric, sleepMetric)
+  const dailyAverage = currentValue / reportRange
+  const valueChange = currentValue - previousValue
+  const activePoints = points.filter(point => point.value > 0)
+  const highestPoint = activePoints.reduce<ChartPoint | undefined>((highest, point) => !highest || point.value > highest.value ? point : highest, undefined)
+  const lowestPoint = activePoints.reduce<ChartPoint | undefined>((lowest, point) => !lowest || point.value < lowest.value ? point : lowest, undefined)
+  const temperatures = periodRecords.map(record => Number(record.meta?.temperature || 0)).filter(value => value > 0)
+  const temperatureHigh = temperatures.length ? Math.max(...temperatures) : 0
+  const temperatureLow = temperatures.length ? Math.min(...temperatures) : 0
   const hasData = points.some(point => point.value > 0)
   const selectedPoint = selectedBar ? points.find(p => p.key === selectedBar) : null
   const selectedDayRecords = selectedPoint ? activeRecords.filter(r => r.date === selectedPoint.key) : []
-  const activeCategory = categories.find(item => item.key === category)?.label || ''
+  const activeCategory = allCategories.find(item => item.key === category)?.label || ''
+  const chartTitle = category === 'temperature' ? `${activeCategory}趋势（每日最高）` : `${activeCategory}趋势`
 
   const changeCategory = (next: RecordType) => {
     setCategory(next)
@@ -249,7 +239,7 @@ export default function ReportPage () {
     <View className='report-page'>
       <ScrollView className='report-category-scroll' scrollX enableFlex showScrollbar={false}>
         <View className='report-category-list'>
-          {categories.map(item => <View key={item.key} className={`report-category ${category === item.key ? 'report-category--active' : ''}`} onClick={() => changeCategory(item.key)}>{item.label}</View>)}
+          {allCategories.map(item => <View key={item.key} className={`report-category ${category === item.key ? 'report-category--active' : ''}`} onClick={() => changeCategory(item.key)}>{item.label}</View>)}
         </View>
       </ScrollView>
 
@@ -257,7 +247,7 @@ export default function ReportPage () {
         <View className='report-overview'>
           <View>
             <Text className='report-eyebrow'>{reportRanges.find(item => item.key === reportRange)?.label} · {activeCategory}</Text>
-            <Text className='report-total'>{summary(periodRecords, category)}</Text>
+            <Text className='report-total'>{formatMetricValue(currentValue, unit)}</Text>
             <Text className='report-caption'>共 {total} 条记录</Text>
           </View>
           <View className='range-switch'>
@@ -269,8 +259,14 @@ export default function ReportPage () {
         {category === 'sleep' && <View className='metric-tabs metric-tabs--two'>{sleepMetrics.map(item => <View key={item.key} className={`metric-tab ${sleepMetric === item.key ? 'metric-tab--active' : ''}`} onClick={() => setSleepMetric(item.key)}>{item.label}</View>)}</View>}
         {(category === 'feed' || category === 'diaper') && <ScrollView scrollX className='filter-scroll' enableFlex showScrollbar={false}><View className='filter-list'>{(category === 'feed' ? feedFilters : diaperFilters).map(item => <View key={item.key} className={`filter-chip ${(category === 'feed' ? feedFilter : diaperFilter) === item.key ? 'filter-chip--active' : ''}`} onClick={() => category === 'feed' ? setFeedFilter(item.key as FeedFilter) : setDiaperFilter(item.key as DiaperFilter)}>{item.label}</View>)}</View></ScrollView>}
 
+        <View className='report-insights'>
+          <View className='report-insight'><Text className='report-insight-label'>日均</Text><Text className='report-insight-value'>{formatMetricValue(dailyAverage, unit)}</Text></View>
+          <View className='report-insight'><Text className='report-insight-label'>较上期</Text><Text className={`report-insight-value ${valueChange > 0 ? 'report-insight-value--up' : valueChange < 0 ? 'report-insight-value--down' : ''}`}>{valueChange === 0 ? '持平' : `${valueChange > 0 ? '+' : ''}${formatMetricValue(valueChange, unit)}`}</Text></View>
+          <View className='report-insight'><Text className='report-insight-label'>{category === 'temperature' ? '最高 / 最低' : '单日最高 / 最低'}</Text><Text className='report-insight-value'>{category === 'temperature' ? `${formatMetricValue(temperatureHigh, unit)} / ${formatMetricValue(temperatureLow, unit)}` : highestPoint && lowestPoint ? `${formatMetricValue(highestPoint.value, unit)} / ${formatMetricValue(lowestPoint.value, unit)}` : '--'}</Text></View>
+        </View>
+
         <View className='chart-card'>
-          <View className='chart-header'><Text>{activeCategory}趋势</Text><Text>{unit}</Text></View>
+          <View className='chart-header'><Text>{chartTitle}</Text><Text>{unit}</Text></View>
           <View className='chart-plot'>
             {!hasData && <View className='chart-empty'>暂无统计数据</View>}
             <View className='chart-bars' style={{ gridTemplateColumns: `repeat(${points.length}, 1fr)` }}>
@@ -299,11 +295,12 @@ export default function ReportPage () {
         </View>
 
         <Text className='recent-title'>最近记录</Text>
-        {periodRecords.length > 0 ? periodRecords.map(record => <View className='record-card' key={record.id}>
+        {recentRecords.length > 0 ? recentRecords.map(record => <View className='record-card' key={record.id}>
           <Image className='record-icon' src={iconForRecordType(record.type)} mode='aspectFit' />
           <View className='record-main'><Text className='record-title'>{record.title}</Text><Text className='record-detail'>{record.detail}</Text></View>
           <View className='record-meta'><Text>{formatDateLabel(record.date)}</Text><Text>{record.time}</Text></View>
         </View>) : <View className='empty-report'><Text className='empty-title'>暂无{activeCategory}记录</Text><Text className='empty-desc'>保存记录后会自动汇总到这里</Text></View>}
+        {periodRecords.length > recentRecords.length ? <Text className='recent-hint'>仅展示最近 20 条，共 {periodRecords.length} 条记录</Text> : null}
       </View>
     </View>
   )

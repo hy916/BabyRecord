@@ -95,6 +95,46 @@
   box-shadow: 0 2rpx 6rpx rgba(36, 48, 64, 0.08);
 }
 
+.report-insights {
+  margin-top: 18rpx;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12rpx;
+}
+
+.report-insight {
+  min-height: 110rpx;
+  padding: 18rpx;
+  border-radius: 8rpx;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  background: #fff;
+  box-shadow: 0 5rpx 14rpx rgba(36, 48, 64, 0.05);
+}
+
+.report-insight-label {
+  color: #8c94a0;
+  font-size: 21rpx;
+}
+
+.report-insight-value {
+  margin-top: 8rpx;
+  color: #354152;
+  font-size: 25rpx;
+  font-weight: 800;
+  line-height: 32rpx;
+  word-break: break-all;
+}
+
+.report-insight-value--up {
+  color: #e74391;
+}
+
+.report-insight-value--down {
+  color: #3c9a78;
+}
+
 .metric-tabs {
   height: 74rpx;
   margin-top: 22rpx;
@@ -283,6 +323,14 @@
   color: #4d5968;
   font-size: 31rpx;
   font-weight: 800;
+}
+
+.recent-hint {
+  display: block;
+  margin-top: 16rpx;
+  color: #9aa2ad;
+  font-size: 22rpx;
+  text-align: center;
 }
 
 .record-card {

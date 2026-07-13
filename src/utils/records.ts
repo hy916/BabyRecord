@@ -96,7 +96,7 @@ export function getRecords (): BabyRecord[] {
 
   const normalized = records.map(normalizeLegacyBreastDetail)
   if (normalized.some((record, index) => record !== records[index])) {
-    Taro.setStorageSync(recordsStorageKey, sortRecords(normalized).slice(0, 100))
+    Taro.setStorageSync(recordsStorageKey, sortRecords(normalized))
   }
   return sortRecords(normalized)
 }
@@ -109,12 +109,16 @@ function sortRecords (records: BabyRecord[]) {
 }
 
 function cacheRecords (records: BabyRecord[]) {
-  Taro.setStorageSync(recordsStorageKey, sortRecords(records.map(normalizeLegacyBreastDetail)).slice(0, 100))
+  Taro.setStorageSync(recordsStorageKey, sortRecords(records.map(normalizeLegacyBreastDetail)))
 }
 
 function getPendingRecordMutations (): PendingRecordMutation[] {
   const pending = Taro.getStorageSync<PendingRecordMutation[]>(pendingRecordMutationsStorageKey)
   return Array.isArray(pending) ? pending : []
+}
+
+export function getPendingRecordMutationCount (familyId?: string) {
+  return getPendingRecordMutations().filter(item => !familyId || item.familyId === familyId).length
 }
 
 function cachePendingRecordMutations (pending: PendingRecordMutation[]) {
@@ -258,6 +262,11 @@ async function syncPendingRecordMutations (familyId?: string) {
   cachePendingRecordMutations(remaining)
   if (changed) cacheRecords(records)
   return changed
+}
+
+export async function retryPendingRecordMutations (familyId?: string) {
+  await syncPendingRecordMutations(familyId)
+  return getPendingRecordMutationCount(familyId)
 }
 
 export async function saveRecord (record: Omit<BabyRecord, 'id' | 'createdAt'>) {

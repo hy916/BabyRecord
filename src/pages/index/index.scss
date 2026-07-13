@@ -146,6 +146,8 @@
 
 .editor-label {
   flex: 0 0 190rpx;
+  position: relative;
+  padding-left: 24rpx;
   color: #303134;
   font-size: 29rpx;
   font-weight: 700;
@@ -153,7 +155,8 @@
 }
 
 .required-star {
-  margin-right: 6rpx;
+  position: absolute;
+  left: 0;
   color: #e84b5f;
 }
 
@@ -618,7 +621,7 @@
 }
 
 .reminder-items {
-  padding-top: 26rpx;
+  padding-top: 24rpx;
 }
 
 .reminder-section-title {
@@ -626,33 +629,58 @@
   margin-bottom: 18rpx;
 }
 
-.reminder-item-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
+.reminder-item-list {
+  display: flex;
+  flex-direction: column;
   gap: 16rpx;
 }
 
-.reminder-item {
-  height: 70rpx;
+.reminder-item-card {
+  min-height: 96rpx;
+  padding: 0 22rpx;
   border: 1rpx solid #ececec;
-  border-radius: 12rpx;
+  border-radius: 18rpx;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
   background: #f8f8f8;
-  color: #777;
-  font-size: 26rpx;
-  font-weight: 700;
+  transition: all 180ms ease;
 }
 
-.reminder-item--active {
+.reminder-item-card--active {
   border-color: #ffd2e4;
   background: #fff4f9;
-  color: #e33f90;
+  box-shadow: 0 12rpx 24rpx rgba(247, 91, 156, 0.1);
 }
 
-.reminder-item--disabled {
+.reminder-item-card--disabled {
   opacity: 0.58;
+}
+
+.reminder-item-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.reminder-item-name {
+  color: #303134;
+  font-size: 28rpx;
+  font-weight: 800;
+  line-height: 36rpx;
+}
+
+.reminder-item-status {
+  margin-top: 4rpx;
+  color: #9a9a9a;
+  font-size: 23rpx;
+  line-height: 30rpx;
+}
+
+.reminder-item-card--active .reminder-item-name,
+.reminder-item-card--active .reminder-item-status {
+  color: #e33f90;
 }
 
 .reminder-tip {
@@ -1295,6 +1323,14 @@
   justify-content: center;
 }
 
+.stats-action--sync {
+  color: #5d947e;
+}
+
+.stats-action--sync-pending {
+  color: #d57a42;
+}
+
 .stats-action-divider {
   width: 1rpx;
   height: 18rpx;
@@ -1354,6 +1390,18 @@
   box-shadow:
     0 14rpx 28rpx rgba(36, 48, 64, 0.09),
     0 4rpx 8rpx rgba(36, 48, 64, 0.05);
+}
+
+.record-day-group {
+  margin-bottom: 10rpx;
+}
+
+.record-day-label {
+  display: block;
+  margin: 0 34rpx 12rpx;
+  color: #8f98a4;
+  font-size: 23rpx;
+  font-weight: 700;
 }
 
 .history-card--with-note {

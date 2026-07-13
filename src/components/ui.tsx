@@ -3,7 +3,7 @@ import { Image, Picker, Text, Textarea, View } from '@tarojs/components'
 import Taro from '@tarojs/taro'
 import { isBabyInfoComplete } from '../utils/baby'
 import { appIcons } from '../utils/icons'
-import { DateTimeValue, currentTimeValue, formatDateLabel, pad, todayValue } from '../utils/records'
+import { DateTimeValue, currentTimeValue, formatDateLabel, todayValue } from '../utils/records'
 import { speechManager, type SpeechResult, type SpeechState } from '../utils/speech'
 
 type Children = {
@@ -16,17 +16,6 @@ type TabItem = {
 }
 
 const cx = (...names: Array<string | false | undefined>) => names.filter(Boolean).join(' ')
-
-function recentDateOptions (days = 31) {
-  const now = new Date()
-  return Array.from({ length: days }, (_, index) => {
-    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - index)
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-  })
-}
-
-const hourOptions = Array.from({ length: 24 }, (_, index) => pad(index))
-const minuteOptions = Array.from({ length: 60 }, (_, index) => pad(index))
 
 export function Capsule () {
   return (
@@ -166,14 +155,8 @@ export function DateTimeRow ({
   const [date, setDate] = useState(optional ? '' : initialDate)
   const [time, setTime] = useState(optional ? '' : initialTime)
   const empty = optional && (!date || !time)
-  const dateOptions = recentDateOptions()
   const currentDate = date || todayValue()
-  const [currentHour = hourOptions[0], currentMinute = minuteOptions[0]] = (time || currentTimeValue()).split(':')
-  const pickerValue = [
-    Math.max(0, dateOptions.indexOf(currentDate)),
-    Math.max(0, hourOptions.indexOf(currentHour)),
-    Math.max(0, minuteOptions.indexOf(currentMinute))
-  ]
+  const currentTime = time || currentTimeValue()
 
   const fillNow = () => {
     const next = { date: todayValue(), time: currentTimeValue() }
@@ -182,12 +165,14 @@ export function DateTimeRow ({
     onChange?.(next)
   }
 
-  const changeDateTime = (value: number[]) => {
-    const nextDate = dateOptions[value[0]] || todayValue()
-    const nextTime = `${hourOptions[value[1]] || currentHour}:${minuteOptions[value[2]] || currentMinute}`
+  const changeDate = (nextDate: string) => {
     setDate(nextDate)
+    onChange?.({ date: nextDate, time: currentTime })
+  }
+
+  const changeTime = (nextTime: string) => {
     setTime(nextTime)
-    onChange?.({ date: nextDate, time: nextTime })
+    onChange?.({ date: currentDate, time: nextTime })
   }
 
   return (
@@ -200,18 +185,20 @@ export function DateTimeRow ({
             <Text className='chevron'>›</Text>
           </View>
         ) : (
-          <Picker
-            mode='multiSelector'
-            range={[dateOptions.map(formatDateLabel), hourOptions, minuteOptions]}
-            value={pickerValue}
-            onChange={(event) => changeDateTime(event.detail.value as number[])}
-          >
-            <View className='value-pill date-time-pill'>
-              <Text className='date-part'>{formatDateLabel(currentDate)}</Text>
-              <Text className='time-part'>{time || currentTimeValue()}</Text>
-              <Text className='chevron'>›</Text>
-            </View>
-          </Picker>
+          <View className='date-time-picker'>
+            <Picker mode='date' value={currentDate} end={todayValue()} onChange={(event) => changeDate(String(event.detail.value))}>
+              <View className='value-pill date-picker-pill'>
+                <Text className='date-part'>{formatDateLabel(currentDate)}</Text>
+                <Text className='chevron'>›</Text>
+              </View>
+            </Picker>
+            <Picker mode='time' value={currentTime} onChange={(event) => changeTime(String(event.detail.value))}>
+              <View className='value-pill time-picker-pill'>
+                <Text className='time-part'>{currentTime}</Text>
+                <Text className='chevron'>›</Text>
+              </View>
+            </Picker>
+          </View>
         )}
       </View>
     </View>
@@ -301,6 +288,13 @@ export function VoiceFab ({
     const timer = setTimeout(() => setHintVisible(false), 4200)
     return () => clearTimeout(timer)
   }, [hint, hintKey])
+
+  useEffect(() => () => {
+    speechManager.off('stateChange')
+    if (speechManager.getState() === 'recording') {
+      void speechManager.cancelRecording()
+    }
+  }, [])
 
   const setVoiceState = (next: SpeechState) => {
     setState(next)
@@ -465,8 +459,8 @@ export function SaveButton ({ onSave, saveText = '保存记录', onDelete }: { o
     if (saving) return
     if (!isBabyInfoComplete()) {
       Taro.showModal({
-        title: '请先填写宝宝信息',
-        content: '宝宝信息填写完整后，才能保存记录。',
+        title: '请先填写宝宝资料',
+        content: '填写宝宝姓名和出生日期后，即可开始保存记录。',
         cancelText: '取消',
         confirmText: '去填写',
         confirmColor: '#f75b9c',

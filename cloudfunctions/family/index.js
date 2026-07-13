@@ -226,17 +226,19 @@ async function joinFamily (event, openid) {
   let familyId = event.familyId
   let role = event.role || '家人'
 
-  if (event.token) {
-    const inviteResult = await invites.where({ token: event.token }).limit(1).get()
-    const invite = inviteResult.data[0]
-    if (!invite || invite.used || invite.expiresAt < Date.now()) {
-      throw new Error('邀请已失效')
-    }
-    familyId = invite.familyId
+  if (!event.token) {
+    throw new Error('邀请已失效')
   }
 
+  const inviteResult = await invites.where({ token: event.token }).limit(1).get()
+  const invite = inviteResult.data[0]
+  if (!invite || invite.used || invite.expiresAt < Date.now()) {
+    throw new Error('邀请已失效')
+  }
+  familyId = invite.familyId
+
   if (!familyId) {
-    return createFamily(openid, event.babyName, event.babyInfo)
+    throw new Error('邀请已失效')
   }
 
   const existed = await members.where({ familyId, openid }).limit(1).get()
@@ -253,19 +255,13 @@ async function joinFamily (event, openid) {
     })
   }
 
-  if (event.token) {
-    const inviteResult = await invites.where({ token: event.token }).limit(1).get()
-    const invite = inviteResult.data[0]
-    if (invite) {
-      await invites.doc(invite._id).update({
-        data: {
-          used: true,
-          usedBy: openid,
-          usedAt: Date.now()
-        }
-      })
+  await invites.doc(invite._id).update({
+    data: {
+      used: true,
+      usedBy: openid,
+      usedAt: Date.now()
     }
-  }
+  })
 
   return buildFamily(familyId, openid)
 }
@@ -311,6 +307,7 @@ async function updateReminderSettings (event, openid) {
     openid,
     enabled: Boolean(settings.enabled),
     time: settings.time || '20:00',
+    times: settings.times || {},
     items: settings.items || {},
     subscribeAccepted: Boolean(settings.subscribeAccepted),
     templateId: event.templateId || '',

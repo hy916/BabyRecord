@@ -39,6 +39,12 @@ class SpeechManager {
     }
   }
 
+  off(event: 'stateChange') {
+    if (event === 'stateChange') {
+      this.onStateChange = undefined
+    }
+  }
+
   getState(): SpeechState {
     return this.state
   }

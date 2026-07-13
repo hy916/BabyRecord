@@ -85,7 +85,10 @@ export default function FeedPage () {
   const [activeSide, setActiveSide] = useState<'left' | 'right' | null>(initialActiveSide)
   const [leftSeconds, setLeftSeconds] = useState(Number(editingRecord?.meta?.leftSeconds || 0) || durationSecondsFromDetail(editingRecord?.detail || '', '左') || (voiceParams.leftMinutes ? Number(voiceParams.leftMinutes) * 60 : 0))
   const [rightSeconds, setRightSeconds] = useState(Number(editingRecord?.meta?.rightSeconds || 0) || durationSecondsFromDetail(editingRecord?.detail || '', '右') || (voiceParams.rightMinutes ? Number(voiceParams.rightMinutes) * 60 : 0))
-  const [reminderTime, setReminderTime] = useState(() => getReminderSettings().time)
+  const [reminderTime, setReminderTime] = useState(() => {
+    const settings = getReminderSettings()
+    return settings.times.feed || settings.time
+  })
   const [feedingReminderEnabled, setFeedingReminderEnabled] = useState(() => {
     const settings = getReminderSettings()
     return settings.enabled && settings.items.feed && Boolean(settings.subscribeAccepted)

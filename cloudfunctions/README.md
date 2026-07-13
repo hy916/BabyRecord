@@ -80,7 +80,7 @@
    }
    ```
 
-   微信开发者工具中可在云函数配置里添加触发器，也可以使用云开发控制台配置。云函数会按 `reminder_settings` 中用户保存的时间发送，并写入 `reminder_logs` 防止同一天同一时间重复发送。
+   微信开发者工具中可在云函数配置里添加触发器，也可以使用云开发控制台配置。云函数会按 `reminder_settings.times.feed` 和 `reminder_settings.times.medicine` 中用户保存的时间分别发送，并写入 `reminder_logs` 防止同一天同一类型同一时间重复发送。
 
 5. 测试体验版或开发版提醒时，给 `reminders` 云函数配置环境变量 `MINIPROGRAM_STATE=trial` 或 `MINIPROGRAM_STATE=developer`。正式发布时可删除该变量，或设置为 `formal`。
 

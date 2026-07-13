@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Image, Input, Picker, ScrollView, Switch, Text, View } from '@tarojs/components'
 import Taro, { useDidShow, useLoad, useShareAppMessage } from '@tarojs/taro'
 import { babyStorageKey, isBabyInfoComplete } from '../../utils/baby'
@@ -6,7 +6,7 @@ import { cacheFamily, createFamilyInvite, ensureCloudFamily, familyStorageKey, f
 import { appIcons, iconForRecordType, recordIcons } from '../../utils/icons'
 import { lastMutatedRecordStorageKey, routeForRecordEdit } from '../../utils/record-edit'
 import { ReminderSettings, clearCloudReminderSettings, createDefaultReminderSettings, normalizeReminderSettings, reminderStorageKey, requestReminderSubscription, saveReminderSettings, syncReminderSettingsToCloud } from '../../utils/reminder'
-import { BabyRecord, RecordType, currentTimeValue, fetchRecordsFromCloud, getRecords, pad, recordsStorageKey, relativeRecordLabel, removeAllRecordsForFamily, watchFamilyRecords } from '../../utils/records'
+import { BabyRecord, RecordType, currentTimeValue, fetchRecordsFromCloud, formatDateLabel, getPendingRecordMutationCount, getRecords, pad, recordsStorageKey, relativeRecordLabel, removeAllRecordsForFamily, retryPendingRecordMutations, watchFamilyRecords } from '../../utils/records'
 import { generateQrMatrix } from '../../utils/qrcode'
 import { type SpeechResult, type SpeechState } from '../../utils/speech'
 import { parseSpeechCommand, buildRouteFromSpeech } from '../../utils/speech-parser'
@@ -343,6 +343,28 @@ function normalizeImportedRecords (value: unknown): BabyRecord[] {
   }, [])
 }
 
+function recordMergeKey (record: BabyRecord) {
+  return record.id || `${record.type}|${record.date}|${record.time}|${record.title}|${record.detail}`
+}
+
+function mergeRecords (current: BabyRecord[], imported: BabyRecord[]) {
+  const records = new Map(current.map(record => [recordMergeKey(record), record]))
+  for (const record of imported) {
+    const key = recordMergeKey(record)
+    const existing = records.get(key)
+    if (!existing || (record.updatedAt || record.createdAt) > (existing.updatedAt || existing.createdAt)) {
+      records.set(key, record)
+    }
+  }
+  return [...records.values()].sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`) || b.createdAt - a.createdAt)
+}
+
+function importedRecordRange (records: BabyRecord[]) {
+  if (records.length === 0) return '无有效记录'
+  const dates = records.map(record => record.date).sort()
+  return dates[0] === dates[dates.length - 1] ? dates[0] : `${dates[0]} 至 ${dates[dates.length - 1]}`
+}
+
 function normalizeImportedBaby (value: unknown): BabyInfo {
   const item = value as Partial<BabyInfo> | undefined
   return {
@@ -409,8 +431,10 @@ export default function Index () {
   const [showReminderPanel, setShowReminderPanel] = useState(false)
   const [showDataPanel, setShowDataPanel] = useState(false)
   const [joinFamilyCode, setJoinFamilyCode] = useState('')
-  const [showAllRecords, setShowAllRecords] = useState(false)
+  const [recordDisplayCount, setRecordDisplayCount] = useState(5)
   const [records, setRecords] = useState<BabyRecord[]>([])
+  const [pendingSyncCount, setPendingSyncCount] = useState(0)
+  const [syncingRecords, setSyncingRecords] = useState(false)
   const [quickExpanded, setQuickExpanded] = useState(false)
   const [quickConfigOpen, setQuickConfigOpen] = useState(false)
   const [quickActionOrder, setQuickActionOrder] = useState<RecordType[]>(defaultQuickActionOrder)
@@ -445,6 +469,27 @@ export default function Index () {
     setDraggingQuickType(null)
   }
 
+  const refreshPendingSyncCount = useCallback((familyId?: string) => {
+    setPendingSyncCount(getPendingRecordMutationCount(familyId))
+  }, [])
+
+  const retryRecordSync = async () => {
+    if (!familyCloudReady || !family.id || syncingRecords) {
+      if (!familyCloudReady) Taro.showToast({ title: '云端家庭未就绪', icon: 'none' })
+      return
+    }
+    setSyncingRecords(true)
+    try {
+      await retryPendingRecordMutations(family.id)
+      const nextRecords = await fetchRecordsFromCloud(family.id)
+      setRecords(nextRecords)
+      refreshPendingSyncCount(family.id)
+      Taro.showToast({ title: getPendingRecordMutationCount(family.id) ? '仍有记录待同步' : '记录已同步', icon: 'success' })
+    } finally {
+      setSyncingRecords(false)
+    }
+  }
+
   const stopModalTouchMove = (event: { stopPropagation?: () => void }) => {
     event.stopPropagation?.()
   }
@@ -467,6 +512,7 @@ export default function Index () {
     setBaby(nextBaby)
     setDraft(nextBaby)
     setRecords([])
+    setPendingSyncCount(0)
     setReminderSettings(nextReminder)
     setReminderDraft(nextReminder)
     setFamilyCloudReady(false)
@@ -590,7 +636,7 @@ export default function Index () {
 
   useShareAppMessage(() => ({
     title: `邀请你一起记录${baby.name || '宝宝'}的成长`,
-    path: buildInvitePath(ensureFamily(baby.name))
+    path: inviteToken ? buildInvitePath(family, inviteToken) : '/pages/index/index'
   }))
 
   useLoad((options) => {
@@ -673,12 +719,18 @@ export default function Index () {
   useEffect(() => {
     if (!family.id || !familyCloudReady) return undefined
 
-    void fetchRecordsFromCloud(family.id).then(setRecords)
-    const watcher = watchFamilyRecords(family.id, setRecords)
+    void fetchRecordsFromCloud(family.id).then(nextRecords => {
+      setRecords(nextRecords)
+      refreshPendingSyncCount(family.id)
+    })
+    const watcher = watchFamilyRecords(family.id, nextRecords => {
+      setRecords(nextRecords)
+      refreshPendingSyncCount(family.id)
+    })
     return () => {
       void watcher?.close()
     }
-  }, [family.id, familyCloudReady])
+  }, [family.id, familyCloudReady, refreshPendingSyncCount])
 
   useEffect(() => {
     if (!familyCloudReady) return
@@ -713,6 +765,7 @@ export default function Index () {
     const nextRecords = getRecords()
     const savedReminder = normalizeReminderSettings(Taro.getStorageSync<Partial<ReminderSettings>>(reminderStorageKey))
     setRecords(nextRecords)
+    refreshPendingSyncCount(family.id)
     setReminderSettings(savedReminder)
     setReminderDraft(savedReminder)
     const lastMutatedRecordId = Taro.getStorageSync<string>(lastMutatedRecordStorageKey)
@@ -737,7 +790,7 @@ export default function Index () {
       caregiverRole: draft.caregiverRole.trim()
     }
     if (!isBabyInfoComplete(next)) {
-      Taro.showToast({ title: '请填写完整宝宝信息', icon: 'none' })
+      Taro.showToast({ title: '请填写宝宝姓名和出生日期', icon: 'none' })
       return
     }
     setBaby(next)
@@ -859,7 +912,7 @@ export default function Index () {
     setShowDataPanel(true)
   }
 
-  const buildDataPackage = (): BabyDataPackage => ({
+  const buildDataPackage = async (): Promise<BabyDataPackage> => ({
     app: 'BabyRecord',
     version: 1,
     exportedAt: Date.now(),
@@ -869,7 +922,7 @@ export default function Index () {
     quickActionOrder,
     quickActionTypes,
     quickActionColumns,
-    records: getRecords()
+    records: familyCloudReady && family.id ? await fetchRecordsFromCloud(family.id) : getRecords()
   })
 
   const writeShareFile = async (fileName: string, content: string) => {
@@ -879,9 +932,10 @@ export default function Index () {
   }
 
   const exportBackup = async () => {
-    const data = JSON.stringify(buildDataPackage(), null, 2)
-    const date = todayValue().replace(/-/g, '')
+    Taro.showLoading({ title: '正在整理备份' })
     try {
+      const data = JSON.stringify(await buildDataPackage(), null, 2)
+      const date = todayValue().replace(/-/g, '')
       await Taro.setClipboardData({ data })
       await writeShareFile(`baby-record-backup-${date}.json`, data)
     } catch {
@@ -891,11 +945,13 @@ export default function Index () {
         showCancel: false,
         confirmColor: '#f75b9c'
       })
+    } finally {
+      Taro.hideLoading()
     }
   }
 
-  const buildDoctorSummary = () => {
-    const data = buildDataPackage()
+  const buildDoctorSummary = async () => {
+    const data = await buildDataPackage()
     const lines = [
       `${data.baby.name || '宝宝'}记录摘要`,
       `导出时间：${new Date(data.exportedAt).toLocaleString()}`,
@@ -917,9 +973,10 @@ export default function Index () {
   }
 
   const exportDoctorSummary = async () => {
-    const summary = buildDoctorSummary()
-    const date = todayValue().replace(/-/g, '')
+    Taro.showLoading({ title: '正在整理摘要' })
     try {
+      const summary = await buildDoctorSummary()
+      const date = todayValue().replace(/-/g, '')
       await Taro.setClipboardData({ data: summary })
       await writeShareFile(`baby-record-summary-${date}.txt`, summary)
     } catch {
@@ -929,6 +986,8 @@ export default function Index () {
         showCancel: false,
         confirmColor: '#f75b9c'
       })
+    } finally {
+      Taro.hideLoading()
     }
   }
 
@@ -947,37 +1006,47 @@ export default function Index () {
     const nextQuickTypes = normalizeQuickActionTypes(parsed.quickActionTypes, nextQuickOrder)
     const nextRecords = normalizeImportedRecords(parsed.records)
 
-    Taro.showModal({
-      title: '导入数据',
-      content: `将覆盖当前本地数据并导入 ${nextRecords.length} 条记录，是否继续？`,
-      confirmColor: '#f75b9c',
-      success: result => {
-        if (!result.confirm) return
-        Taro.setStorageSync(babyStorageKey, nextBaby)
-        Taro.setStorageSync(familyStorageKey, nextFamily)
-        Taro.setStorageSync(reminderStorageKey, nextReminder)
-        Taro.setStorageSync(quickActionOrderStorageKey, nextQuickOrder)
-        Taro.setStorageSync(quickActionTypesStorageKey, nextQuickTypes)
-        Taro.setStorageSync(quickActionColumnsStorageKey, nextQuickColumns)
-        Taro.setStorageSync(recordsStorageKey, nextRecords)
-        setBaby(nextBaby)
-        setDraft(nextBaby)
-        setFamily(nextFamily)
-        setFamilyCloudReady(false)
-        setReminderSettings(nextReminder)
-        setReminderDraft(nextReminder)
-        quickActionOrderRef.current = nextQuickOrder
-        quickActionTypesRef.current = nextQuickTypes
-        quickActionColumnsRef.current = nextQuickColumns
-        setQuickActionOrder(nextQuickOrder)
-        setQuickActionTypes(nextQuickTypes)
-        setQuickActionColumns(nextQuickColumns)
-        setRecords(getRecords())
-        setSelectedRecordType(null)
-        setShowDataPanel(false)
-        Taro.showToast({ title: '导入成功', icon: 'success' })
-      }
-    })
+    void Taro.showActionSheet({ itemList: ['合并到当前记录', '覆盖当前本机数据'] }).then(action => {
+      const merge = action.tapIndex === 0
+      const importedRecords = mergeRecords(getRecords(), nextRecords)
+      Taro.showModal({
+        title: merge ? '合并导入' : '覆盖导入',
+        content: `宝宝：${nextBaby.name || '未填写'}\n记录：${nextRecords.length} 条（${importedRecordRange(nextRecords)}）\n${merge ? `合并后共 ${importedRecords.length} 条，保留当前宝宝资料和设置。` : '将替换当前本机的资料、设置和记录。'}`,
+        confirmText: merge ? '合并导入' : '确认覆盖',
+        confirmColor: '#f75b9c',
+        success: result => {
+          if (!result.confirm) return
+          const targetRecords = merge ? importedRecords : nextRecords
+          Taro.setStorageSync(babyStorageKey, merge ? baby : nextBaby)
+          Taro.setStorageSync(familyStorageKey, merge ? family : nextFamily)
+          Taro.setStorageSync(reminderStorageKey, merge ? reminderSettings : nextReminder)
+          Taro.setStorageSync(quickActionOrderStorageKey, merge ? quickActionOrder : nextQuickOrder)
+          Taro.setStorageSync(quickActionTypesStorageKey, merge ? quickActionTypes : nextQuickTypes)
+          Taro.setStorageSync(quickActionColumnsStorageKey, merge ? quickActionColumns : nextQuickColumns)
+          Taro.setStorageSync(recordsStorageKey, targetRecords)
+          if (!merge) {
+            setBaby(nextBaby)
+            setDraft(nextBaby)
+            setFamily(nextFamily)
+            setFamilyCloudReady(false)
+            setReminderSettings(nextReminder)
+            setReminderDraft(nextReminder)
+            quickActionOrderRef.current = nextQuickOrder
+            quickActionTypesRef.current = nextQuickTypes
+            quickActionColumnsRef.current = nextQuickColumns
+            setQuickActionOrder(nextQuickOrder)
+            setQuickActionTypes(nextQuickTypes)
+            setQuickActionColumns(nextQuickColumns)
+          }
+          setRecords(targetRecords)
+          setRecordDisplayCount(5)
+          setSelectedRecordType(null)
+          setShowDataPanel(false)
+          refreshPendingSyncCount(merge ? family.id : nextFamily.id)
+          Taro.showToast({ title: '导入成功', icon: 'success' })
+        }
+      })
+    }).catch(() => {})
   }
 
   const importFromFile = async () => {
@@ -1011,6 +1080,17 @@ export default function Index () {
       items: {
         ...reminderDraft.items,
         [type]: !reminderDraft.items[type]
+      }
+    })
+  }
+
+  const updateReminderItemTime = (type: RecordType, time: string) => {
+    setReminderDraft({
+      ...reminderDraft,
+      time: type === 'feed' ? time : reminderDraft.time,
+      times: {
+        ...reminderDraft.times,
+        [type]: time
       }
     })
   }
@@ -1062,13 +1142,10 @@ export default function Index () {
 
   const handleVoiceComplete = (result: SpeechResult) => {
     if (result.success && result.result) {
-          const parsed = parseSpeechCommand(result.result)
-          if (parsed) {
-            Taro.showToast({ title: `识别到：${parsed.raw}`, icon: 'none', duration: 1500 })
+      const parsed = parseSpeechCommand(result.result)
+      if (parsed) {
         const route = buildRouteFromSpeech(parsed)
-        setTimeout(() => {
-          Taro.navigateTo({ url: route })
-        }, 1500)
+        Taro.navigateTo({ url: route })
       } else {
         Taro.showModal({
           title: '未能识别指令',
@@ -1206,7 +1283,7 @@ export default function Index () {
 
   const toggleRecordFilter = (type: RecordType) => {
     setSelectedRecordType(selectedRecordType === type ? null : type)
-    setShowAllRecords(false)
+    setRecordDisplayCount(5)
   }
 
   const persistQuickActionConfig = (nextOrder: RecordType[], nextTypes = quickActionTypesRef.current, nextColumns = quickActionColumnsRef.current) => {
@@ -1346,7 +1423,17 @@ export default function Index () {
   const visibleRecords = selectedRecordType
     ? rangedRecords.filter(record => record.type === selectedRecordType)
     : rangedRecords
-  const displayedRecords = showAllRecords ? visibleRecords : visibleRecords.slice(0, 5)
+  const displayedRecords = visibleRecords.slice(0, recordDisplayCount)
+  const displayedRecordGroups = displayedRecords.reduce<Array<{ date: string; records: BabyRecord[] }>>((groups, record) => {
+    const lastGroup = groups[groups.length - 1]
+    if (lastGroup?.date === record.date) {
+      lastGroup.records.push(record)
+    } else {
+      groups.push({ date: record.date, records: [record] })
+    }
+    return groups
+  }, [])
+  const hasMoreRecords = visibleRecords.length > displayedRecords.length
   const selectedRecordLabel = selectedRecordType ? recordTypeLabels[selectedRecordType] : ''
   const rangeLabel = statRanges.find(item => item.key === statRange)?.label || '今日'
   const emptyRangeLabel = statRange === 'all' ? '' : rangeLabel
@@ -1393,7 +1480,7 @@ export default function Index () {
                 className={`stat-range-tab ${statRange === item.key ? 'stat-range-tab--active' : ''}`}
                 onClick={() => {
                   setStatRange(item.key)
-                  setShowAllRecords(false)
+                  setRecordDisplayCount(5)
                 }}
               >
                 {item.label}
@@ -1451,6 +1538,10 @@ export default function Index () {
             <View className='stats-action' onClick={() => openPage('/pages/report/index')}>
               统计报表
             </View>
+            <View className='stats-action-divider' />
+            <View className={`stats-action stats-action--sync ${pendingSyncCount > 0 ? 'stats-action--sync-pending' : ''}`} onClick={() => void retryRecordSync()}>
+              {syncingRecords ? '正在同步…' : pendingSyncCount > 0 ? `${pendingSyncCount} 条待同步` : familyCloudReady ? '已云同步' : '记录仅保存在本机'}
+            </View>
           </View>
         </View>
 
@@ -1460,21 +1551,26 @@ export default function Index () {
         </View>
 
         {visibleRecords.length > 0 ? (
-          displayedRecords.map(record => (
-            <View
-              className={`history-card ${record.note ? 'history-card--with-note' : ''} ${highlightRecordId === record.id ? 'history-card--highlight' : ''}`}
-              key={record.id}
-              onClick={() => openRecordDetail(record)}
-            >
-              <Image className='history-icon' src={iconForRecordType(record.type)} mode='aspectFit' />
-              <View className='history-main'>
-                <Text className='history-title'>{record.title} · {record.detail}</Text>
-                {record.note ? <Text className='history-note'>{record.note}</Text> : null}
-              </View>
-              <View className='history-meta'>
-                <Text className='history-time'>{record.time}</Text>
-                {record.authorRole ? <Text className='history-author'>由{record.authorRole}记录</Text> : null}
-              </View>
+          displayedRecordGroups.map(group => (
+            <View className='record-day-group' key={group.date}>
+              <Text className='record-day-label'>{formatDateLabel(group.date)}</Text>
+              {group.records.map(record => (
+                <View
+                  className={`history-card ${record.note ? 'history-card--with-note' : ''} ${highlightRecordId === record.id ? 'history-card--highlight' : ''}`}
+                  key={record.id}
+                  onClick={() => openRecordDetail(record)}
+                >
+                  <Image className='history-icon' src={iconForRecordType(record.type)} mode='aspectFit' />
+                  <View className='history-main'>
+                    <Text className='history-title'>{record.title} · {record.detail}</Text>
+                    {record.note ? <Text className='history-note'>{record.note}</Text> : null}
+                  </View>
+                  <View className='history-meta'>
+                    <Text className='history-time'>{record.time}</Text>
+                    {record.authorRole ? <Text className='history-author'>由{record.authorRole}记录</Text> : null}
+                  </View>
+                </View>
+              ))}
             </View>
           ))
         ) : (
@@ -1487,11 +1583,9 @@ export default function Index () {
         {visibleRecords.length > 0 ? (
           <Text
             className='all-records'
-            onClick={() => visibleRecords.length > 5 && setShowAllRecords(!showAllRecords)}
+            onClick={() => hasMoreRecords && setRecordDisplayCount(current => current + 20)}
           >
-            {visibleRecords.length > 5
-              ? showAllRecords ? `收起${rangeLabel}记录` : `查看全部${visibleRecords.length}条${rangeLabel}记录`
-              : `已显示全部${rangeLabel}记录`}
+            {hasMoreRecords ? `加载更多（剩余${visibleRecords.length - displayedRecords.length}条）` : `已显示全部${rangeLabel}记录`}
           </Text>
         ) : null}
       </View>
@@ -1656,7 +1750,7 @@ export default function Index () {
             <View className='reminder-hero'>
               <View>
                 <Text className='reminder-kicker'>微信订阅消息</Text>
-                <Text className='reminder-title'>{reminderDraft.enabled ? `${reminderDraft.time} 开启` : '未开启'}</Text>
+                <Text className='reminder-title'>{reminderDraft.enabled ? '已开启' : '未开启'}</Text>
               </View>
               <Switch
                 checked={reminderDraft.enabled}
@@ -1665,31 +1759,29 @@ export default function Index () {
               />
             </View>
 
-            <View className='reminder-row'>
-              <Text className='reminder-label'>提醒时间</Text>
-              <Picker
-                mode='time'
-                value={reminderDraft.time}
-                disabled={!reminderDraft.enabled}
-                onChange={(event) => setReminderDraft({ ...reminderDraft, time: String(event.detail.value) })}
-              >
-                <View className={`reminder-time ${!reminderDraft.enabled ? 'reminder-time--disabled' : ''}`}>
-                  <Text>{reminderDraft.time}</Text>
-                  <Text className='editor-chevron'>›</Text>
-                </View>
-              </Picker>
-            </View>
-
             <View className='reminder-items'>
               <Text className='reminder-section-title'>提醒项目</Text>
-              <View className='reminder-item-grid'>
+              <View className='reminder-item-list'>
                 {reminderRecordTypes.map(type => (
                   <View
                     key={type}
-                    className={`reminder-item ${reminderDraft.items[type] ? 'reminder-item--active' : ''} ${!reminderDraft.enabled ? 'reminder-item--disabled' : ''}`}
-                    onClick={() => reminderDraft.enabled && toggleReminderItem(type)}
+                    className={`reminder-item-card ${reminderDraft.items[type] ? 'reminder-item-card--active' : ''} ${!reminderDraft.enabled ? 'reminder-item-card--disabled' : ''}`}
                   >
-                    <Text>{recordTypeLabels[type]}</Text>
+                    <View className='reminder-item-main' onClick={() => reminderDraft.enabled && toggleReminderItem(type)}>
+                      <Text className='reminder-item-name'>{recordTypeLabels[type]}</Text>
+                      <Text className='reminder-item-status'>{reminderDraft.items[type] ? '已选择' : '未选择'}</Text>
+                    </View>
+                    <Picker
+                      mode='time'
+                      value={reminderDraft.times[type] || reminderDraft.time}
+                      disabled={!reminderDraft.enabled || !reminderDraft.items[type]}
+                      onChange={(event) => updateReminderItemTime(type, String(event.detail.value))}
+                    >
+                      <View className={`reminder-time ${(!reminderDraft.enabled || !reminderDraft.items[type]) ? 'reminder-time--disabled' : ''}`}>
+                        <Text>{reminderDraft.times[type] || reminderDraft.time}</Text>
+                        <Text className='editor-chevron'>›</Text>
+                      </View>
+                    </Picker>
                   </View>
                 ))}
               </View>
@@ -1923,7 +2015,7 @@ export default function Index () {
               />
             </View>
             <View className='editor-row'>
-              <Text className='editor-label'><Text className='required-star'>*</Text>宝宝性别</Text>
+              <Text className='editor-label'>宝宝性别</Text>
               <Picker
                 mode='selector'
                 range={genders}
@@ -1936,8 +2028,8 @@ export default function Index () {
               </Picker>
             </View>
             <View className='editor-row'>
-              <Text className='editor-label'><Text className='required-star'>*</Text>出生时间</Text>
-              <View className={`birth-datetime-picker ${!draft.birthday || !draft.birthTime ? 'birth-datetime-picker--placeholder' : ''}`}>
+              <Text className='editor-label'><Text className='required-star'>*</Text>出生日期</Text>
+              <View className={`birth-datetime-picker ${!draft.birthday ? 'birth-datetime-picker--placeholder' : ''}`}>
                 <Picker
                   mode='date'
                   value={draft.birthday || todayValue()}
@@ -1962,7 +2054,7 @@ export default function Index () {
               </View>
             </View>
             <View className='editor-row'>
-              <Text className='editor-label'><Text className='required-star'>*</Text>出生体重</Text>
+              <Text className='editor-label'>出生体重</Text>
               <View className='editor-input-wrap'>
                 <Input
                   className='editor-input editor-input--short'
@@ -1979,7 +2071,7 @@ export default function Index () {
               </View>
             </View>
             <View className='editor-row'>
-              <Text className='editor-label'><Text className='required-star'>*</Text>出生身长</Text>
+              <Text className='editor-label'>出生身长</Text>
               <View className='editor-input-wrap'>
                 <Input
                   className='editor-input editor-input--short'
@@ -1996,7 +2088,7 @@ export default function Index () {
               </View>
             </View>
             <View className='editor-row'>
-              <Text className='editor-label'><Text className='required-star'>*</Text>出生孕周</Text>
+              <Text className='editor-label'>出生孕周</Text>
               <Picker
                 mode='multiSelector'
                 range={[gestationalWeekOptions, gestationalDayOptions]}
@@ -2020,7 +2112,7 @@ export default function Index () {
               </Picker>
             </View>
             <View className='editor-row'>
-              <Text className='editor-label'><Text className='required-star'>*</Text>分娩方式</Text>
+              <Text className='editor-label'>分娩方式</Text>
               <Picker
                 mode='selector'
                 range={deliveryTypes}
@@ -2033,7 +2125,7 @@ export default function Index () {
               </Picker>
             </View>
             <View className='editor-row editor-row--relation'>
-              <Text className='editor-label'><Text className='required-star'>*</Text>你是宝宝的</Text>
+              <Text className='editor-label'>你是宝宝的</Text>
               <View className='relation-controls'>
                 <Picker
                   mode='selector'

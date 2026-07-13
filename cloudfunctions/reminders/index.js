@@ -34,18 +34,27 @@ function minuteOfDay (time) {
   return hour * 60 + minute
 }
 
+function reminderTimeFor (setting, type) {
+  return setting.times?.[type] || setting.time || '20:00'
+}
+
+function isDueTime (time, nowMinutes) {
+  const diff = nowMinutes - minuteOfDay(time)
+  return diff >= 0 && diff < 5
+}
+
 async function alreadySent (openid, date, time, type) {
   const result = await reminderLogs.where({ openid, date, time, type }).limit(1).get()
   return result.data.length > 0
 }
 
-async function markSent (setting, date, type) {
+async function markSent (setting, date, type, time) {
   await reminderLogs.add({
     data: {
       familyId: setting.familyId,
       openid: setting.openid,
       date,
-      time: setting.time,
+      time,
       type,
       createdAt: Date.now()
     }
@@ -166,10 +175,10 @@ function medicineDoseLabel (record) {
   return '按医嘱'
 }
 
-async function sendFeedReminder (setting, nowLabel, today, currentTimestamp, babyName) {
+async function sendFeedReminder (setting, nowLabel, today, currentTimestamp, babyName, reminderTime) {
   const templateId = resolveTemplateId(setting, 'feed')
   if (!templateId || !setting.items?.feed) return { skipped: true }
-  if (await alreadySent(setting.openid, today, setting.time, 'feed')) return { skipped: true }
+  if (await alreadySent(setting.openid, today, reminderTime, 'feed')) return { skipped: true }
 
   const lastFeed = await latestFeedRecord(setting.familyId)
   const lastFeedTimestamp = parseFeedTimestamp(lastFeed)
@@ -187,14 +196,14 @@ async function sendFeedReminder (setting, nowLabel, today, currentTimestamp, bab
       thing5: { value: `${babyName}该喂奶啦，记得记录宝宝状态`.slice(0, 20) }
     }
   })
-  await markSent(setting, today, 'feed')
+  await markSent(setting, today, 'feed', reminderTime)
   return { skipped: false }
 }
 
-async function sendMedicineReminder (setting, nowLabel, today, babyName) {
+async function sendMedicineReminder (setting, nowLabel, today, babyName, reminderTime) {
   const templateId = resolveTemplateId(setting, 'medicine')
   if (!templateId || !setting.items?.medicine) return { skipped: true }
-  if (await alreadySent(setting.openid, today, setting.time, 'medicine')) return { skipped: true }
+  if (await alreadySent(setting.openid, today, reminderTime, 'medicine')) return { skipped: true }
 
   const lastMedicine = await latestMedicineRecord(setting.familyId)
   const medicineName = String(lastMedicine?.meta?.name || '按医嘱用药')
@@ -212,22 +221,29 @@ async function sendMedicineReminder (setting, nowLabel, today, babyName) {
       thing5: { value: String(lastMedicine?.note || '记得按时服药').slice(0, 20) }
     }
   })
-  await markSent(setting, today, 'medicine')
+  await markSent(setting, today, 'medicine', reminderTime)
   return { skipped: false }
 }
 
-async function sendReminder (setting, nowLabel, today, currentTimestamp) {
+async function sendReminder (setting, nowLabel, today, currentTimestamp, nowMinutes) {
   const babyName = await familyName(setting.familyId)
   const tasks = []
-  if (setting.items?.feed) tasks.push(sendFeedReminder(setting, nowLabel, today, currentTimestamp, babyName))
-  if (setting.items?.medicine) tasks.push(sendMedicineReminder(setting, nowLabel, today, babyName))
-  if (tasks.length === 0) return { sent: 0, skipped: 1 }
+  const feedTime = reminderTimeFor(setting, 'feed')
+  const medicineTime = reminderTimeFor(setting, 'medicine')
+  if (setting.items?.feed && isDueTime(feedTime, nowMinutes)) {
+    tasks.push(sendFeedReminder(setting, nowLabel, today, currentTimestamp, babyName, feedTime))
+  }
+  if (setting.items?.medicine && isDueTime(medicineTime, nowMinutes)) {
+    tasks.push(sendMedicineReminder(setting, nowLabel, today, babyName, medicineTime))
+  }
+  if (tasks.length === 0) return { sent: 0, skipped: 0, due: 0 }
   const results = await Promise.all(tasks)
   return results.reduce((summary, result) => {
     if (result.skipped) summary.skipped += 1
     else summary.sent += 1
+    summary.due += 1
     return summary
-  }, { sent: 0, skipped: 0 })
+  }, { sent: 0, skipped: 0, due: 0 })
 }
 
 exports.main = async (event = {}) => {
@@ -252,22 +268,18 @@ exports.main = async (event = {}) => {
     offset += pageSize
   }
 
-  const dueSettings = allSettings.filter(setting => {
-    const diff = nowMinutes - minuteOfDay(setting.time)
-    return diff >= 0 && diff < 5
-  })
-
   const summary = {
     total: allSettings.length,
-    due: dueSettings.length,
+    due: 0,
     sent: 0,
     failed: 0,
     skipped: 0
   }
 
-  for (const setting of dueSettings) {
+  for (const setting of allSettings) {
     try {
-      const sent = await sendReminder(setting, nowLabel, today, currentTimestamp)
+      const sent = await sendReminder(setting, nowLabel, today, currentTimestamp, nowMinutes)
+      summary.due += sent.due
       summary.skipped += sent.skipped
       summary.sent += sent.sent
     } catch (error) {

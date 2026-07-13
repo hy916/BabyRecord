@@ -17,15 +17,7 @@ export type StoredBabyInfo = {
 
 const requiredBabyFields: Array<keyof StoredBabyInfo> = [
   'name',
-  'gender',
-  'birthday',
-  'birthTime',
-  'birthWeight',
-  'birthLength',
-  'gestationalWeeks',
-  'gestationalDays',
-  'deliveryType',
-  'caregiverRole'
+  'birthday'
 ]
 
 function hasValue (value?: string) {

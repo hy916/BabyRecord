@@ -253,9 +253,20 @@ textarea {
   font-size: 30rpx;
 }
 
-.date-time-pill {
-  min-width: 226rpx;
-  gap: 9rpx;
+.date-time-picker {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.date-picker-pill {
+  min-width: 154rpx;
+  gap: 7rpx;
+}
+
+.time-picker-pill {
+  min-width: 112rpx;
+  gap: 7rpx;
 }
 
 .date-part,

@@ -19,6 +19,7 @@ export const reminderTemplateIds: Partial<Record<RecordType, string>> = {
 export type ReminderSettings = {
   enabled: boolean
   time: string
+  times: Partial<Record<RecordType, string>>
   items: Record<RecordType, boolean>
   subscribeAccepted?: boolean
 }
@@ -27,6 +28,10 @@ export function createDefaultReminderSettings (): ReminderSettings {
   return {
     enabled: false,
     time: '20:00',
+    times: {
+      feed: '20:00',
+      medicine: '20:00'
+    },
     subscribeAccepted: false,
     items: {
       feed: true,
@@ -44,9 +49,17 @@ export function createDefaultReminderSettings (): ReminderSettings {
 
 export function normalizeReminderSettings (saved?: Partial<ReminderSettings>): ReminderSettings {
   const defaults = createDefaultReminderSettings()
+  const fallbackTime = saved?.time || defaults.time
+  const savedTimes = saved?.times || {}
   return {
     enabled: Boolean(saved?.enabled),
-    time: saved?.time || defaults.time,
+    time: fallbackTime,
+    times: {
+      ...defaults.times,
+      feed: savedTimes.feed || fallbackTime,
+      medicine: savedTimes.medicine || fallbackTime,
+      ...savedTimes
+    },
     subscribeAccepted: Boolean(saved?.subscribeAccepted),
     items: {
       ...defaults.items,
@@ -130,6 +143,10 @@ export function saveFeedingReminderSettings (time: string, subscribeAccepted = t
     ...current,
     enabled: true,
     time: time || current.time,
+    times: {
+      ...current.times,
+      feed: time || current.times.feed || current.time
+    },
     subscribeAccepted,
     items: {
       ...current.items,
