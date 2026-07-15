@@ -332,6 +332,7 @@ function formatCompactDuration (seconds: number) {
 function compactRecordSummary (record: BabyRecord) {
   const detailParts = record.detail.split(' · ')
   const fallback = detailParts[0] || record.detail || '已记录'
+  const separator = ' · '
 
   switch (record.type) {
     case 'feed': {
@@ -340,59 +341,59 @@ function compactRecordSummary (record: BabyRecord) {
         const totalSeconds = Number(record.meta?.totalSeconds || 0)
         const matched = record.detail.match(/总时长(\d+)(?:分|分钟)(?:(\d+)秒)?/)
         const fallbackSeconds = matched ? Number(matched[1]) * 60 + Number(matched[2] || 0) : 0
-        return `${record.title}·总时长${formatCompactDuration(totalSeconds || fallbackSeconds)}`
+        return `${record.title}${separator}总时长${formatCompactDuration(totalSeconds || fallbackSeconds)}`
       }
       const amount = Number(record.meta?.amountMl || 0)
-      return `${record.title}·${amount > 0 ? `${amount}mL` : fallback}`
+      return `${record.title}${separator}${amount > 0 ? `${amount}mL` : fallback}`
     }
     case 'diaper': {
       const status = String(record.meta?.diaperStatus || '')
       const label = ({ pee: '小便', stool: '大便', both: '小便+大便', dry: '干爽' } as Record<string, string>)[status] || fallback
-      return `换尿布·${label}`
+      return `换尿布${separator}${label}`
     }
     case 'sleep': {
       const start = String(record.meta?.sleepStartTime || '')
       const end = String(record.meta?.sleepEndTime || '')
-      if (!end) return '睡眠·进行中'
+      if (!end) return `睡眠${separator}进行中`
       const [startHour, startMinute] = start.split(':').map(Number)
       const [endHour, endMinute] = end.split(':').map(Number)
       if (Number.isFinite(startHour) && Number.isFinite(startMinute) && Number.isFinite(endHour) && Number.isFinite(endMinute)) {
         let minutes = endHour * 60 + endMinute - startHour * 60 - startMinute
         if (minutes < 0) minutes += 24 * 60
-        return `睡眠·${formatMinutes(minutes)}`
+        return `睡眠${separator}${formatMinutes(minutes)}`
       }
-      return `睡眠·${fallback}`
+      return `睡眠${separator}${fallback}`
     }
     case 'pump': {
       const total = Number(record.meta?.totalMl || 0)
-      return `吸奶·总量${total > 0 ? `${total}mL` : fallback}`
+      return `吸奶${separator}总量${total > 0 ? `${total}mL` : fallback}`
     }
     case 'food': {
       const type = String(record.meta?.foodType || fallback)
       const amount = Number(record.meta?.amount || 0)
       const unit = String(record.meta?.unit || '')
-      return `辅食·${type}${amount > 0 ? ` ${amount}${unit}` : ''}`
+      return `辅食${separator}${type}${amount > 0 ? ` ${amount}${unit}` : ''}`
     }
     case 'temperature': {
       const temperature = Number(record.meta?.temperature || 0)
       const part = String(record.meta?.part || '')
-      return `体温·${temperature > 0 ? `${temperature.toFixed(1)}°C` : fallback}${part ? `（${part}）` : ''}`
+      return `体温${separator}${temperature > 0 ? `${temperature.toFixed(1)}°C` : fallback}${part ? `（${part}）` : ''}`
     }
     case 'medicine': {
       const name = String(record.meta?.name || fallback)
       const dosage = Number(record.meta?.dosage || 0)
       const unit = String(record.meta?.unit || '')
-      return `吃药·${name}${dosage > 0 ? ` ${dosage}${unit}` : ''}`
+      return `吃药${separator}${name}${dosage > 0 ? ` ${dosage}${unit}` : ''}`
     }
     case 'vaccine': {
       const name = String(record.meta?.vaccineName || fallback)
       const dose = String(record.meta?.dose || '')
-      return `疫苗·${name}${dose ? ` ${dose}` : ''}`
+      return `疫苗${separator}${name}${dose ? ` ${dose}` : ''}`
     }
     case 'illness': {
       const symptom = String(record.meta?.symptom || fallback)
       const severity = String(record.meta?.severity || '')
-      return `生病·${symptom}${severity ? `（${severity}）` : ''}`
+      return `生病${separator}${symptom}${severity ? `（${severity}）` : ''}`
     }
   }
 }
@@ -1188,6 +1189,22 @@ export default function Index () {
       return
     }
 
+    let targetFamily: FamilyInfo | null = family
+    if (reminderDraft.enabled) {
+      targetFamily = familyCloudReady && family.id
+        ? family
+        : await ensureCloudFamily(ensureFamily(baby.name), baby.name, isBabyInfoComplete(baby) ? toFamilyBabyInfo(baby) : undefined)
+      if (!targetFamily?.cloudReady || !targetFamily.id) {
+        Taro.showModal({
+          title: '云端提醒未就绪',
+          content: '提醒设置尚未同步到云端，暂不能申请微信订阅。请检查网络和云开发部署后重试。',
+          showCancel: false,
+          confirmColor: '#f75b9c'
+        })
+        return
+      }
+    }
+
     const subscribeAccepted = reminderDraft.enabled
       ? await requestReminderSubscription(activeTypes)
       : false
@@ -1197,25 +1214,31 @@ export default function Index () {
       ...reminderDraft,
       subscribeAccepted
     })
+    if (next.enabled) {
+      const synced = await syncReminderSettingsToCloud(targetFamily.id, next)
+      if (!synced) {
+        Taro.showModal({
+          title: '提醒未保存',
+          content: '微信已收到本次授权，但提醒设置未同步到云端，因此不会发送消息。请检查网络和云函数部署后重新开启提醒。',
+          showCancel: false,
+          confirmColor: '#f75b9c'
+        })
+        return
+      }
+      saveFamily(targetFamily)
+      setFamilyCloudReady(true)
+    } else if (familyCloudReady && family.id) {
+      const synced = await syncReminderSettingsToCloud(family.id, next)
+      if (!synced) {
+        Taro.showToast({ title: '关闭提醒同步失败', icon: 'none' })
+        return
+      }
+    }
     setReminderSettings(next)
     setReminderDraft(next)
     saveReminderSettings(next)
-    if (next.enabled) {
-      const targetFamily = familyCloudReady && family.id
-        ? family
-        : await ensureCloudFamily(ensureFamily(baby.name), baby.name, isBabyInfoComplete(baby) ? toFamilyBabyInfo(baby) : undefined)
-      if (targetFamily?.cloudReady && targetFamily.id) {
-        saveFamily(targetFamily)
-        setFamilyCloudReady(true)
-        await syncReminderSettingsToCloud(targetFamily.id, next)
-      } else {
-        Taro.showToast({ title: '云端未就绪，暂无法发送提醒', icon: 'none' })
-      }
-    } else if (familyCloudReady && family.id) {
-      await syncReminderSettingsToCloud(family.id, next)
-    }
     setShowReminderPanel(false)
-    Taro.showToast({ title: next.enabled ? '订阅提醒已开启' : '提醒已关闭', icon: 'success' })
+    Taro.showToast({ title: next.enabled ? '已预约下一次提醒' : '提醒已关闭', icon: 'success' })
   }
 
   const copyFamilyCode = () => {
@@ -1877,7 +1900,7 @@ export default function Index () {
               </View>
             </View>
 
-            <Text className='reminder-tip'>当前已接入喂奶和吃药提醒模板。开启后会申请微信订阅消息授权，并由云端定时任务按提醒时间发送。</Text>
+            <Text className='reminder-tip'>当前已接入喂奶和吃药提醒模板。每次保存开启状态都会申请微信对下一次提醒的授权，云端会按所选时间发送；收到后需再次开启以续订。</Text>
             </ScrollView>
 
             <View className='editor-actions'>

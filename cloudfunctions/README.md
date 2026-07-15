@@ -66,7 +66,7 @@
 
    如果你在公众平台选择的字段名不同，需要同步修改 `cloudfunctions/reminders/index.js` 里的 `data` 字段。
 
-4. 给 `reminders` 云函数添加定时触发器，建议每 5 分钟执行一次：
+4. 给 `reminders` 云函数添加定时触发器，建议每 5 分钟执行一次。仅将 `config.json` 提交到仓库不会创建云端触发器，必须重新上传部署或在云开发控制台手动创建：
 
    ```json
    {
@@ -82,7 +82,9 @@
 
    微信开发者工具中可在云函数配置里添加触发器，也可以使用云开发控制台配置。云函数会按 `reminder_settings.times.feed` 和 `reminder_settings.times.medicine` 中用户保存的时间分别发送，并写入 `reminder_logs` 防止同一天同一类型同一时间重复发送。
 
-5. 测试体验版或开发版提醒时，给 `reminders` 云函数配置环境变量 `MINIPROGRAM_STATE=trial` 或 `MINIPROGRAM_STATE=developer`。正式发布时可删除该变量，或设置为 `formal`。
+5. 测试体验版或开发版提醒时，给 `reminders` 云函数配置环境变量 `MINIPROGRAM_STATE=trial` 或 `MINIPROGRAM_STATE=developer`。正式发布时可删除该变量，或设置为 `formal`。环境与当前安装的小程序版本不一致时，微信不会向该版本发送消息。
+
+6. 微信订阅消息为一次性授权：用户在小程序里授权后，仅能发送对应模板的下一条消息。收到提醒后，需要再次打开“提醒功能”并保存开启状态来续订；这不是永久的每日推送权限。
 
 ## 数据库权限
 
