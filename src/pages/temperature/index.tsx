@@ -4,6 +4,7 @@ import Taro, { useRouter } from '@tarojs/taro'
 import { Card, DateTimeRow, NoteCard, PageShell, SelectRow } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
+import { useAppShare } from '../../utils/app-share'
 import { dateTimeFromVoiceParams } from '../../utils/voice-date-time'
 import './index.scss'
 
@@ -19,6 +20,7 @@ function getTempStatus (value: string) {
 }
 
 export default function TemperaturePage () {
+  useAppShare()
   const router = useRouter()
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'temperature')

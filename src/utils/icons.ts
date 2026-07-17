@@ -38,7 +38,22 @@ export const recordIcons: Record<RecordType, string> = {
   temperature: iconTemperature,
   medicine: iconMedicine,
   vaccine: iconVaccine,
-  illness: iconIllness
+  illness: iconIllness,
+  growth: iconBaby
+}
+
+// Source PNGs use different transparent padding; this equalizes their visible footprint.
+export const recordIconVisualScale: Record<RecordType, number> = {
+  feed: 1.08,
+  diaper: 0.93,
+  sleep: 1,
+  pump: 0.93,
+  food: 0.97,
+  temperature: 1.2,
+  medicine: 0.81,
+  vaccine: 0.88,
+  illness: 0.8,
+  growth: 0.8
 }
 
 export function iconForRecordType (type: RecordType) {

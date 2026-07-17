@@ -4,6 +4,7 @@ import Taro, { useRouter } from '@tarojs/taro'
 import { DateTimeRow, NoteCard, PageShell, Card, SelectRow } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { DateTimeValue, nowDateTime, saveRecord, updateRecord } from '../../utils/records'
+import { useAppShare } from '../../utils/app-share'
 import './index.scss'
 
 const pumpMilkOptions = ['请选择奶量', ...Array.from({ length: 60 }, (_, index) => `${(index + 1) * 5} mL`)]
@@ -14,6 +15,7 @@ function optionIndexByMl (value: number) {
 }
 
 export default function PumpPage () {
+  useAppShare()
   const router = useRouter()
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'pump')
@@ -32,7 +34,7 @@ export default function PumpPage () {
   const [time, setTime] = useState<DateTimeValue>(voiceDateTime)
   const [left, setLeft] = useState(leftMl > 0 ? `${leftMl} mL` : '请选择奶量')
   const [right, setRight] = useState(rightMl > 0 ? `${rightMl} mL` : '请选择奶量')
-  const [note, setNote] = useState(editingRecord?.note || '')
+  const [note, setNote] = useState(editingRecord?.note || String(voiceParams.note || ''))
   const isEditing = Boolean(editingRecord)
   const save = async () => {
     const nextLeftMl = Number.parseFloat(left) || 0

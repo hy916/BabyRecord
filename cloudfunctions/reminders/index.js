@@ -43,6 +43,27 @@ function isDueTime (time, nowMinutes) {
   return diff >= 0 && diff < 5
 }
 
+function oneTimeRemindersFor (setting) {
+  if (!Array.isArray(setting.oneTimeReminders)) return []
+  return setting.oneTimeReminders.filter(reminder => {
+    return reminder && (reminder.type === 'feed' || reminder.type === 'medicine') && Number.isFinite(Number(reminder.scheduledAt))
+  })
+}
+
+function isDueOneTimeReminder (scheduledAt, currentTimestamp) {
+  const diff = currentTimestamp - Number(scheduledAt)
+  return diff >= 0 && diff < 5 * 60 * 1000
+}
+
+function oneTimeLogType (reminder) {
+  return `once:${reminder.type}:${reminder.id}`
+}
+
+function timeLabelFromTimestamp (timestamp) {
+  const date = chinaNow(Number(timestamp))
+  return `${dateKey(date)} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`
+}
+
 async function alreadySent (openid, date, time, type) {
   const result = await reminderLogs.where({ openid, date, time, type }).limit(1).get()
   return result.data.length > 0
@@ -59,6 +80,22 @@ async function markSent (setting, date, type, time) {
       createdAt: Date.now()
     }
   })
+}
+
+async function markOneTimeReminderStatus (setting, reminderId, status, error) {
+  if (!setting?._id || !reminderId) return
+  const now = Date.now()
+  const oneTimeReminders = oneTimeRemindersFor(setting).map(reminder => reminder.id === reminderId
+    ? {
+        ...reminder,
+        status,
+        sentAt: status === 'sent' ? now : reminder.sentAt,
+        failedAt: status === 'failed' ? now : undefined,
+        failureReason: status === 'failed' ? String(error?.message || error || '发送失败').slice(0, 80) : undefined
+      }
+    : reminder)
+  await reminderSettings.doc(setting._id).update({ data: { oneTimeReminders, updatedAt: now } })
+  setting.oneTimeReminders = oneTimeReminders
 }
 
 async function familyName (familyId) {
@@ -175,10 +212,11 @@ function medicineDoseLabel (record) {
   return '按医嘱'
 }
 
-async function sendFeedReminder (setting, nowLabel, today, currentTimestamp, babyName, reminderTime) {
+async function sendFeedReminder (setting, nowLabel, today, currentTimestamp, babyName, reminderTime, options = {}) {
   const templateId = resolveTemplateId(setting, 'feed')
   if (!templateId || !setting.items?.feed) return { skipped: true }
-  if (await alreadySent(setting.openid, today, reminderTime, 'feed')) return { skipped: true }
+  const logType = options.logType || 'feed'
+  if (await alreadySent(setting.openid, today, reminderTime, logType)) return { skipped: true }
 
   const lastFeed = await latestFeedRecord(setting.familyId)
   const lastFeedTimestamp = parseFeedTimestamp(lastFeed)
@@ -193,20 +231,21 @@ async function sendFeedReminder (setting, nowLabel, today, currentTimestamp, bab
       thing2: { value: formatDurationFromLast(lastFeedTimestamp, currentTimestamp).slice(0, 20) },
       character_string3: { value: feedAmountLabel(lastFeed).slice(0, 32) },
       phrase4: { value: feedTypeLabel(lastFeed).slice(0, 10) },
-      thing5: { value: `${babyName}该喂奶啦，记得记录宝宝状态`.slice(0, 20) }
+      thing5: { value: String(options.title || `${babyName}该喂奶啦，记得记录宝宝状态`).slice(0, 20) }
     }
   })
-  await markSent(setting, today, 'feed', reminderTime)
+  await markSent(setting, today, logType, reminderTime)
   return { skipped: false }
 }
 
-async function sendMedicineReminder (setting, nowLabel, today, babyName, reminderTime) {
+async function sendMedicineReminder (setting, nowLabel, today, babyName, reminderTime, options = {}) {
   const templateId = resolveTemplateId(setting, 'medicine')
   if (!templateId || !setting.items?.medicine) return { skipped: true }
-  if (await alreadySent(setting.openid, today, reminderTime, 'medicine')) return { skipped: true }
+  const logType = options.logType || 'medicine'
+  if (await alreadySent(setting.openid, today, reminderTime, logType)) return { skipped: true }
 
   const lastMedicine = await latestMedicineRecord(setting.familyId)
-  const medicineName = String(lastMedicine?.meta?.name || '按医嘱用药')
+  const medicineName = String(options.title || lastMedicine?.meta?.name || '按医嘱用药')
   const dose = medicineDoseLabel(lastMedicine)
   await cloud.openapi.subscribeMessage.send({
     touser: setting.openid,
@@ -218,11 +257,32 @@ async function sendMedicineReminder (setting, nowLabel, today, babyName, reminde
       time2: { value: nowLabel },
       thing3: { value: dose.slice(0, 20) },
       thing6: { value: babyName.slice(0, 20) },
-      thing5: { value: String(lastMedicine?.note || '记得按时服药').slice(0, 20) }
+      thing5: { value: String(options.note || lastMedicine?.note || '记得按时服药').slice(0, 20) }
     }
   })
-  await markSent(setting, today, 'medicine', reminderTime)
+  await markSent(setting, today, logType, reminderTime)
   return { skipped: false }
+}
+
+async function sendOneTimeReminder (setting, reminder, currentTimestamp, babyName) {
+  const scheduledLabel = timeLabelFromTimestamp(reminder.scheduledAt)
+  const scheduledDate = scheduledLabel.slice(0, 10)
+  const reminderTime = scheduledLabel.slice(11)
+  const options = {
+    logType: oneTimeLogType(reminder),
+    title: String(reminder.title || (reminder.type === 'feed' ? '下一次喂奶' : '按时用药'))
+  }
+
+  try {
+    const result = reminder.type === 'feed'
+      ? await sendFeedReminder(setting, scheduledLabel, scheduledDate, currentTimestamp, babyName, reminderTime, options)
+      : await sendMedicineReminder(setting, scheduledLabel, scheduledDate, babyName, reminderTime, options)
+    if (!result.skipped) await markOneTimeReminderStatus(setting, reminder.id, 'sent')
+    return result
+  } catch (error) {
+    await markOneTimeReminderStatus(setting, reminder.id, 'failed', error).catch(() => {})
+    throw error
+  }
 }
 
 async function sendReminder (setting, nowLabel, today, currentTimestamp, nowMinutes) {
@@ -230,11 +290,16 @@ async function sendReminder (setting, nowLabel, today, currentTimestamp, nowMinu
   const tasks = []
   const feedTime = reminderTimeFor(setting, 'feed')
   const medicineTime = reminderTimeFor(setting, 'medicine')
-  if (setting.items?.feed && isDueTime(feedTime, nowMinutes)) {
+  if (setting.dailyEnabled !== false && setting.items?.feed && isDueTime(feedTime, nowMinutes)) {
     tasks.push(sendFeedReminder(setting, nowLabel, today, currentTimestamp, babyName, feedTime))
   }
-  if (setting.items?.medicine && isDueTime(medicineTime, nowMinutes)) {
+  if (setting.dailyEnabled !== false && setting.items?.medicine && isDueTime(medicineTime, nowMinutes)) {
     tasks.push(sendMedicineReminder(setting, nowLabel, today, babyName, medicineTime))
+  }
+  for (const reminder of oneTimeRemindersFor(setting)) {
+    if (isDueOneTimeReminder(reminder.scheduledAt, currentTimestamp)) {
+      tasks.push(sendOneTimeReminder(setting, reminder, currentTimestamp, babyName))
+    }
   }
   if (tasks.length === 0) return { sent: 0, skipped: 0, due: 0 }
   const results = await Promise.all(tasks)
@@ -252,6 +317,7 @@ exports.main = async (event = {}) => {
   const nowMinutes = now.getUTCHours() * 60 + now.getUTCMinutes()
   const today = dateKey(now)
   const nowLabel = `${today} ${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}`
+  console.info('提醒定时任务开始', { now: nowLabel })
   const allSettings = []
   let offset = 0
   while (true) {
@@ -288,5 +354,6 @@ exports.main = async (event = {}) => {
     }
   }
 
+  console.info('提醒定时任务完成', summary)
   return summary
 }

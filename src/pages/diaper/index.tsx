@@ -4,6 +4,7 @@ import Taro, { useRouter } from '@tarojs/taro'
 import { Card, DateTimeRow, NoteCard, PageShell, Segment } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { DateTimeValue, nowDateTime, saveRecord, updateRecord } from '../../utils/records'
+import { useAppShare } from '../../utils/app-share'
 import './index.scss'
 
 const peeColors = [
@@ -27,6 +28,7 @@ const stoolColors = [
 ]
 
 export default function DiaperPage () {
+  useAppShare()
   const router = useRouter()
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'diaper')

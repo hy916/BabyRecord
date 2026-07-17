@@ -4,6 +4,7 @@ import Taro, { useRouter } from '@tarojs/taro'
 import { Card, DateTimeRow, NoteCard, PageShell, SelectRow } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
+import { useAppShare } from '../../utils/app-share'
 import { dateTimeFromVoiceParams } from '../../utils/voice-date-time'
 import './index.scss'
 
@@ -29,6 +30,7 @@ const amountOptions = ['5', '10', '15', '20', '30', '50', '80', '100']
 const unitOptions = ['克 (g)', '勺', '毫升 (mL)', '份']
 
 export default function FoodPage () {
+  useAppShare()
   const router = useRouter()
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'food')

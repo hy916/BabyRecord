@@ -4,12 +4,14 @@ import Taro, { useRouter } from '@tarojs/taro'
 import { Card, DateTimeRow, NoteCard, PageShell, SelectRow } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
+import { useAppShare } from '../../utils/app-share'
 import { dateTimeFromVoiceParams } from '../../utils/voice-date-time'
 import './index.scss'
 
 const doses = ['第 1 剂', '第 2 剂', '第 3 剂', '加强剂', '其他']
 
 export default function VaccinePage () {
+  useAppShare()
   const router = useRouter()
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'vaccine')

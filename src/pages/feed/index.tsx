@@ -5,6 +5,8 @@ import { Card, DateTimeRow, NoteCard, PageShell, SelectRow, Tabs } from '../../c
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { enableFeedingReminderSubscription, getReminderSettings, saveFeedingReminderSettings } from '../../utils/reminder'
 import { DateTimeValue, nowDateTime, saveRecord, updateRecord } from '../../utils/records'
+import { useAppShare } from '../../utils/app-share'
+import { clearBreastTimerSession, controlBreastTimer, getBreastTimerSession, saveBreastTimerSession, type BreastTimerAction, type BreastTimerSide } from '../../utils/feeding-timer'
 import './index.scss'
 
 const tabs = [
@@ -53,11 +55,18 @@ function durationSecondsFromDetail (detail: string, side: '左' | '右') {
 }
 
 export default function FeedPage () {
+  useAppShare()
   const router = useRouter()
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'feed')
   const editFeedKind = feedKindFromRecord(editingRecord)
   const voiceParams = !editingRecord ? router.params : {}
+  const requestedTimerAction = ['start', 'pause', 'switch', 'resume', 'finish', 'reset'].includes(String(voiceParams.breastAction))
+    ? String(voiceParams.breastAction) as BreastTimerAction
+    : undefined
+  const requestedTimerSide = voiceParams.startSide === 'left' || voiceParams.startSide === 'right'
+    ? voiceParams.startSide as BreastTimerSide
+    : undefined
   const defaultDateTime = nowDateTime()
   const voiceDateTime: DateTimeValue = editingRecord
     ? { date: editingRecord.date, time: editingRecord.time }
@@ -66,25 +75,32 @@ export default function FeedPage () {
         time: /^\d{2}:\d{2}$/.test(String(voiceParams.time || '')) ? String(voiceParams.time) : defaultDateTime.time
       }
   const initial = editingRecord ? editFeedKind : String(voiceParams.tab || router.params.tab || 'formula')
+  const [initialTimerSession] = useState(() => {
+    if (editingRecord || initial !== 'breast') return null
+    return requestedTimerAction
+      ? controlBreastTimer(requestedTimerAction, requestedTimerSide)
+      : getBreastTimerSession()
+  })
   const voiceAmountMl = voiceParams.amountMl ? Number(voiceParams.amountMl) : 0
   const editingAmountMl = Number(editingRecord?.meta?.amountMl || Number.parseFloat(editingRecord?.detail || '')) || (voiceAmountMl || 150)
   const milkInitial = Math.max(0, Math.min(milkOptions.length - 1, Math.round(editingAmountMl / 5) - 1))
   const [active, setActive] = useState(tabs.some(item => item.key === initial) ? initial : 'formula')
   const [time, setTime] = useState<DateTimeValue>(voiceDateTime)
   const [milk, setMilk] = useState(`${editingAmountMl} mL`)
-  const [note, setNote] = useState(editingRecord?.note || '')
+  const [note, setNote] = useState(editingRecord?.note || String(voiceParams.note || ''))
   const initialBreastMode = editingRecord && editFeedKind === 'breast'
     ? 'manual'
     : voiceParams.breastMode === 'auto' || voiceParams.breastMode === 'manual'
       ? voiceParams.breastMode
       : voiceParams.tab === 'breast' ? 'manual' : 'auto'
-  const initialActiveSide = !editingRecord && initial === 'breast' && initialBreastMode === 'auto' && (voiceParams.startSide === 'left' || voiceParams.startSide === 'right')
-    ? voiceParams.startSide
+  const initialActiveSide = !editingRecord && initial === 'breast' && initialBreastMode === 'auto'
+    ? (initialTimerSession?.activeSide || (voiceParams.startSide === 'left' || voiceParams.startSide === 'right' ? voiceParams.startSide : null))
     : null
   const [breastMode, setBreastMode] = useState<'auto' | 'manual'>(initialBreastMode)
   const [activeSide, setActiveSide] = useState<'left' | 'right' | null>(initialActiveSide)
-  const [leftSeconds, setLeftSeconds] = useState(Number(editingRecord?.meta?.leftSeconds || 0) || durationSecondsFromDetail(editingRecord?.detail || '', '左') || (voiceParams.leftMinutes ? Number(voiceParams.leftMinutes) * 60 : 0))
-  const [rightSeconds, setRightSeconds] = useState(Number(editingRecord?.meta?.rightSeconds || 0) || durationSecondsFromDetail(editingRecord?.detail || '', '右') || (voiceParams.rightMinutes ? Number(voiceParams.rightMinutes) * 60 : 0))
+  const [lastActiveSide, setLastActiveSide] = useState<BreastTimerSide | null>(initialTimerSession?.lastSide || initialActiveSide)
+  const [leftSeconds, setLeftSeconds] = useState(Number(editingRecord?.meta?.leftSeconds || 0) || durationSecondsFromDetail(editingRecord?.detail || '', '左') || initialTimerSession?.leftSeconds || (voiceParams.leftMinutes ? Number(voiceParams.leftMinutes) * 60 : 0))
+  const [rightSeconds, setRightSeconds] = useState(Number(editingRecord?.meta?.rightSeconds || 0) || durationSecondsFromDetail(editingRecord?.detail || '', '右') || initialTimerSession?.rightSeconds || (voiceParams.rightMinutes ? Number(voiceParams.rightMinutes) * 60 : 0))
   const [reminderTime, setReminderTime] = useState(() => {
     const settings = getReminderSettings()
     return settings.times.feed || settings.time
@@ -111,6 +127,17 @@ export default function FeedPage () {
     return () => clearInterval(timer)
   }, [activeSide, breastMode, isBreast])
 
+  useEffect(() => {
+    if (isEditing || !isBreast || breastMode !== 'auto') return
+    saveBreastTimerSession({
+      leftSeconds,
+      rightSeconds,
+      activeSide,
+      lastSide: lastActiveSide,
+      updatedAt: Date.now()
+    })
+  }, [activeSide, breastMode, isBreast, isEditing, lastActiveSide, leftSeconds, rightSeconds])
+
   const save = async () => {
     const nextRecord = {
       type: 'feed' as const,
@@ -127,6 +154,7 @@ export default function FeedPage () {
     const saved = editingRecord
       ? await updateRecord(editingRecord.id, nextRecord)
       : await saveRecord(nextRecord)
+    if (isBreast) clearBreastTimerSession()
     if (editingRecord) {
       Taro.showToast({ title: '已更新', icon: 'success' })
     } else {
@@ -137,7 +165,14 @@ export default function FeedPage () {
   const totalSeconds = leftSeconds + rightSeconds
   const toggleSide = (side: 'left' | 'right') => {
     if (breastMode !== 'auto') return
-    setActiveSide(activeSide === side ? null : side)
+    const session = activeSide === side
+      ? controlBreastTimer('pause')
+      : controlBreastTimer(activeSide ? 'switch' : 'start', side)
+    if (!session) return
+    setLeftSeconds(session.leftSeconds)
+    setRightSeconds(session.rightSeconds)
+    setActiveSide(session.activeSide)
+    setLastActiveSide(session.lastSide)
   }
   const enableFeedingReminder = async () => {
     const accepted = await enableFeedingReminderSubscription(reminderTime)
@@ -170,6 +205,7 @@ export default function FeedPage () {
               onClick={() => {
                 setBreastMode('auto')
                 setActiveSide(null)
+                controlBreastTimer('pause')
               }}
             >
               自动计时
@@ -179,6 +215,7 @@ export default function FeedPage () {
               onClick={() => {
                 setBreastMode('manual')
                 setActiveSide(null)
+                controlBreastTimer('pause')
               }}
             >
               手动记录
@@ -204,6 +241,8 @@ export default function FeedPage () {
                     setActiveSide(null)
                     setLeftSeconds(0)
                     setRightSeconds(0)
+                    setLastActiveSide(null)
+                    clearBreastTimerSession()
                   }}
                 >
                   重置

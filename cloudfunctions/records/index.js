@@ -10,6 +10,7 @@ const db = cloud.database()
 const records = db.collection('records')
 const members = db.collection('family_members')
 const recordDedupes = db.collection('record_dedupes')
+const recordActivities = db.collection('record_activities')
 const pageSize = 100
 
 function assertOpenid (openid) {
@@ -113,6 +114,36 @@ async function removeDedupeByFamily (familyId) {
   return removed
 }
 
+async function removeActivitiesByFamily (familyId) {
+  let removed = 0
+  while (true) {
+    const result = await recordActivities.where({ familyId }).limit(pageSize).get()
+    if (result.data.length === 0) break
+    await Promise.all(result.data.map(item => recordActivities.doc(item._id).remove()))
+    removed += result.data.length
+    if (result.data.length < pageSize) break
+  }
+  return removed
+}
+
+async function addRecordActivity (familyId, record, action, member, openid) {
+  await recordActivities.add({
+    data: {
+      familyId,
+      recordId: record._id || record.id || '',
+      action,
+      title: record.title || '',
+      detail: record.detail || '',
+      date: record.date || '',
+      time: record.time || '',
+      actorName: member.name || '我',
+      actorRole: member.role || '记录人',
+      actorOpenid: openid,
+      createdAt: Date.now()
+    }
+  })
+}
+
 async function saveRecord (event, openid) {
   const record = event.record || {}
   const member = await getCurrentMember(record.familyId, openid)
@@ -155,6 +186,7 @@ async function saveRecord (event, openid) {
     return { recordId: result._id, deduplicated: false }
   })
   const saved = await records.doc(outcome.recordId).get()
+  if (!outcome.deduplicated) await addRecordActivity(data.familyId, saved.data, 'create', member, openid)
   return { record: normalizeRecordOutput(saved.data), deduplicated: outcome.deduplicated }
 }
 
@@ -184,6 +216,7 @@ async function updateRecord (event, openid) {
     })
   })
   const saved = await records.doc(id).get()
+  await addRecordActivity(current.familyId, saved.data, 'update', member, openid)
   return normalizeRecordOutput(saved.data)
 }
 
@@ -191,18 +224,25 @@ async function deleteRecord (event, openid) {
   if (!event.id) throw new Error('缺少记录 ID')
   const currentResult = await records.doc(event.id).get()
   const current = currentResult.data
-  await getCurrentMember(current.familyId, openid)
+  const member = await getCurrentMember(current.familyId, openid)
   const dedupeKey = recordDedupeKey(current)
-  return runInTransaction(async transaction => {
+  await runInTransaction(async transaction => {
     await transaction.collection('records').doc(event.id).remove()
     const lock = await transaction.collection('record_dedupes').doc(dedupeKey).get().catch(() => null)
     if (lock?.data?.recordId === event.id) await transaction.collection('record_dedupes').doc(dedupeKey).remove()
   })
+  await addRecordActivity(current.familyId, current, 'delete', member, openid)
+  return { ok: true }
 }
 
 async function listRecords (event, openid) {
   await getCurrentMember(event.familyId, openid)
-  const data = await fetchAll(records.where({ familyId: event.familyId }))
+  // Keep pagination deterministic while new records are being written.
+  const data = await fetchAll(
+    records
+      .where({ familyId: event.familyId })
+      .orderBy('createdAt', 'desc')
+  )
   const seen = new Set()
   return data
     .sort((a, b) => {
@@ -218,6 +258,42 @@ async function listRecords (event, openid) {
     .map(normalizeRecordOutput)
 }
 
+async function listActivities (event, openid) {
+  await getCurrentMember(event.familyId, openid)
+  const size = Math.max(1, Math.min(50, Number(event.pageSize) || 20))
+  const page = Math.max(0, Number(event.page) || 0)
+  const activities = await fetchAll(
+    recordActivities
+      .where({ familyId: event.familyId })
+      .orderBy('createdAt', 'desc')
+  )
+  const trackedRecordIds = new Set(activities.map(activity => activity.recordId).filter(Boolean))
+  const historicalRecords = await fetchAll(
+    records
+      .where({ familyId: event.familyId })
+      .orderBy('createdAt', 'desc')
+  )
+  const historicalActivities = historicalRecords
+    .filter(record => !trackedRecordIds.has(record._id))
+    .map(record => ({
+      id: `history-${record._id}`,
+      recordId: record._id,
+      action: 'create',
+      title: record.title || '',
+      detail: record.detail || '',
+      date: record.date || '',
+      time: record.time || '',
+      actorName: record.authorName || '记录人',
+      actorRole: record.authorRole || '记录人',
+      createdAt: Number(record.createdAt) || Date.now(),
+      historical: true
+    }))
+  const allActivities = [...activities, ...historicalActivities]
+    .sort((first, second) => Number(second.createdAt || 0) - Number(first.createdAt || 0))
+  const offset = page * size
+  return { activities: allActivities.slice(offset, offset + size), hasMore: allActivities.length > offset + size }
+}
+
 exports.main = async (event) => {
   const { OPENID } = cloud.getWXContext()
   assertOpenid(OPENID)
@@ -227,11 +303,13 @@ exports.main = async (event) => {
   if (action === 'update') return { record: await updateRecord(event, OPENID) }
   if (action === 'delete') return await deleteRecord(event, OPENID)
   if (action === 'list') return { records: await listRecords(event, OPENID) }
+  if (action === 'listActivities') return await listActivities(event, OPENID)
   if (action === 'removeAllForFamily') {
     await getCurrentMember(event.familyId, OPENID)
     const dedupesRemoved = await removeDedupeByFamily(event.familyId)
     const recordsRemoved = await removeByQuery(records.where({ familyId: event.familyId }))
-    return { dedupesRemoved, recordsRemoved }
+    const activitiesRemoved = await removeActivitiesByFamily(event.familyId)
+    return { dedupesRemoved, recordsRemoved, activitiesRemoved }
   }
 
   throw new Error(`未知记录操作：${action}`)

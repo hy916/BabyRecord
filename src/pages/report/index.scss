@@ -135,6 +135,21 @@
   color: #3c9a78;
 }
 
+.report-alerts {
+  margin-top: 14rpx;
+  padding: 16rpx 20rpx;
+  border-left: 6rpx solid #f2ae4d;
+  border-radius: 8rpx;
+  background: #fff9ee;
+}
+
+.report-alert {
+  display: block;
+  color: #76582b;
+  font-size: 23rpx;
+  line-height: 34rpx;
+}
+
 .metric-tabs {
   height: 74rpx;
   margin-top: 22rpx;
@@ -345,8 +360,8 @@
 }
 
 .record-icon {
-  width: 78rpx;
-  height: 78rpx;
+  width: 80rpx;
+  height: 80rpx;
   margin-right: 14rpx;
 }
 

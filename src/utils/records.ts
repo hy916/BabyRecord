@@ -1,7 +1,7 @@
 import Taro from '@tarojs/taro'
 import { callCloudFunction, initCloud } from './cloud'
 
-export type RecordType = 'feed' | 'diaper' | 'sleep' | 'pump' | 'food' | 'temperature' | 'medicine' | 'vaccine' | 'illness'
+export type RecordType = 'feed' | 'diaper' | 'sleep' | 'pump' | 'food' | 'temperature' | 'medicine' | 'vaccine' | 'illness' | 'growth'
 
 export type DateTimeValue = {
   date: string
@@ -23,6 +23,19 @@ export type BabyRecord = {
   authorRole?: string
   createdAt: number
   updatedAt?: number
+}
+
+export type RecordActivity = {
+  id: string
+  recordId: string
+  action: 'create' | 'update' | 'delete'
+  title: string
+  detail: string
+  date: string
+  time: string
+  actorName: string
+  actorRole: string
+  createdAt: number
 }
 
 export const recordsStorageKey = 'baby-records'
@@ -55,6 +68,11 @@ type SaveRecordResponse = {
 
 type ListRecordsResponse = {
   records: CloudRecord[]
+}
+
+type ListActivitiesResponse = {
+  activities: Array<RecordActivity & { _id?: string }>
+  hasMore?: boolean
 }
 
 type MutateRecordResponse = {
@@ -390,6 +408,30 @@ export async function fetchRecordsFromCloud (familyId?: string) {
   } catch (error) {
     console.warn('读取云端记录失败，使用本地缓存', error)
     return getRecords()
+  }
+}
+
+export async function fetchRecordActivitiesFromCloud (familyId?: string, page = 0, pageSize = 20): Promise<{ activities: RecordActivity[], hasMore: boolean }> {
+  if (!familyId || !initCloud()) return { activities: [], hasMore: false }
+
+  try {
+    const response = await callCloudFunction<ListActivitiesResponse>('records', {
+      action: 'listActivities',
+      familyId,
+      page,
+      pageSize
+    })
+    return {
+      activities: (response.activities || []).map(activity => ({
+      ...activity,
+      id: activity.id || activity._id || `${activity.createdAt}-${activity.recordId}`,
+      createdAt: toTimestamp(activity.createdAt)
+      })),
+      hasMore: Boolean(response.hasMore)
+    }
+  } catch (error) {
+    console.warn('读取协作记录失败', error)
+    return { activities: [], hasMore: false }
   }
 }
 

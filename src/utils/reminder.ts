@@ -18,21 +18,37 @@ export const reminderTemplateIds: Partial<Record<RecordType, string>> = {
 
 export type ReminderSettings = {
   enabled: boolean
+  dailyEnabled?: boolean
   time: string
   times: Partial<Record<RecordType, string>>
   items: Record<RecordType, boolean>
   subscribeAccepted?: boolean
+  oneTimeReminders?: OneTimeReminder[]
+}
+
+export type OneTimeReminder = {
+  id: string
+  type: 'feed' | 'medicine'
+  title: string
+  scheduledAt: number
+  createdAt: number
+  status?: 'pending' | 'sent' | 'failed'
+  sentAt?: number
+  failedAt?: number
+  failureReason?: string
 }
 
 export function createDefaultReminderSettings (): ReminderSettings {
   return {
     enabled: false,
+    dailyEnabled: false,
     time: '20:00',
     times: {
       feed: '20:00',
       medicine: '20:00'
     },
     subscribeAccepted: false,
+    oneTimeReminders: [],
     items: {
       feed: true,
       diaper: false,
@@ -42,7 +58,8 @@ export function createDefaultReminderSettings (): ReminderSettings {
       temperature: false,
       medicine: false,
       vaccine: false,
-      illness: false
+      illness: false,
+      growth: false
     }
   }
 }
@@ -53,6 +70,7 @@ export function normalizeReminderSettings (saved?: Partial<ReminderSettings>): R
   const savedTimes = saved?.times || {}
   return {
     enabled: Boolean(saved?.enabled),
+    dailyEnabled: saved?.dailyEnabled === undefined ? Boolean(saved?.enabled) : Boolean(saved.dailyEnabled),
     time: fallbackTime,
     times: {
       ...defaults.times,
@@ -61,6 +79,21 @@ export function normalizeReminderSettings (saved?: Partial<ReminderSettings>): R
       ...savedTimes
     },
     subscribeAccepted: Boolean(saved?.subscribeAccepted),
+    oneTimeReminders: Array.isArray(saved?.oneTimeReminders)
+      ? saved.oneTimeReminders
+        .filter((item): item is OneTimeReminder => Boolean(item?.id) && (item.type === 'feed' || item.type === 'medicine') && Number.isFinite(Number(item.scheduledAt)))
+        .map(item => ({
+          id: String(item.id),
+          type: item.type,
+          title: String(item.title || (item.type === 'feed' ? '下一次喂奶' : '按时用药')).slice(0, 20),
+          scheduledAt: Number(item.scheduledAt),
+          createdAt: Number(item.createdAt) || Date.now(),
+          status: item.status === 'sent' || item.status === 'failed' ? item.status : 'pending',
+          sentAt: Number(item.sentAt) || undefined,
+          failedAt: Number(item.failedAt) || undefined,
+          failureReason: String(item.failureReason || '').slice(0, 80) || undefined
+        }))
+      : [],
     items: {
       ...defaults.items,
       ...(saved?.items || {})
@@ -91,6 +124,20 @@ export async function syncReminderSettingsToCloud (familyId: string, settings: R
   } catch (error) {
     console.warn('同步云端提醒设置失败', error)
     return false
+  }
+}
+
+export async function fetchReminderSettingsFromCloud (familyId: string) {
+  if (!familyId || !initCloud()) return null
+  try {
+    const response = await callCloudFunction<{ settings?: Partial<ReminderSettings> | null }>('family', {
+      action: 'getReminderSettings',
+      familyId
+    })
+    return response.settings ? normalizeReminderSettings(response.settings) : null
+  } catch (error) {
+    console.warn('读取云端提醒状态失败', error)
+    return null
   }
 }
 
@@ -142,6 +189,7 @@ export function saveFeedingReminderSettings (time: string, subscribeAccepted = t
   const next = normalizeReminderSettings({
     ...current,
     enabled: true,
+    dailyEnabled: true,
     time: time || current.time,
     times: {
       ...current.times,
@@ -167,4 +215,35 @@ export async function enableFeedingReminderSubscription (time?: string) {
 
   saveFeedingReminderSettings(time || getReminderSettings().time, true)
   return true
+}
+
+export async function scheduleOneTimeReminder (input: Omit<OneTimeReminder, 'id' | 'createdAt'>) {
+  const scheduledAt = Number(input.scheduledAt)
+  if (!Number.isFinite(scheduledAt) || scheduledAt <= Date.now()) return false
+
+  const current = getReminderSettings()
+  const reminder: OneTimeReminder = {
+    id: `voice-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    type: input.type,
+    title: String(input.title || (input.type === 'feed' ? '下一次喂奶' : '按时用药')).slice(0, 20),
+    scheduledAt,
+    createdAt: Date.now(),
+    status: 'pending'
+  }
+  const next = normalizeReminderSettings({
+    ...current,
+    enabled: true,
+    dailyEnabled: current.dailyEnabled,
+    subscribeAccepted: true,
+    items: { ...current.items, [reminder.type]: true },
+    oneTimeReminders: [
+      ...(current.oneTimeReminders || []).filter(item => item.scheduledAt > Date.now() - 24 * 60 * 60 * 1000),
+      reminder
+    ]
+  })
+  saveReminderSettings(next)
+
+  const family = Taro.getStorageSync<FamilyInfo>(familyStorageKey)
+  if (!family?.cloudReady || !family.id) return false
+  return syncReminderSettingsToCloud(family.id, next)
 }

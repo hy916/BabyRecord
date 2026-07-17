@@ -10,6 +10,7 @@ export default defineAppConfig({
     'pages/medicine/index',
     'pages/vaccine/index',
     'pages/illness/index',
+    'pages/growth/index',
     'pages/report/index'
   ],
   window: {

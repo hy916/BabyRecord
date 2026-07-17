@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { Image, ScrollView, Text, View } from '@tarojs/components'
 import { useDidShow } from '@tarojs/taro'
 import { getCachedFamily } from '../../utils/family'
-import { iconForRecordType } from '../../utils/icons'
+import { iconForRecordType, recordIconVisualScale } from '../../utils/icons'
 import { BabyRecord, RecordType, fetchRecordsFromCloud, formatDateLabel, getRecords, pad, todayValue, watchFamilyRecords } from '../../utils/records'
+import { useAppShare } from '../../utils/app-share'
 import './index.scss'
 
 type FeedMetric = 'feedCount' | 'feedAmount' | 'breastTime'
@@ -23,7 +24,8 @@ const allCategories: Array<{ key: RecordType, label: string }> = [
   { key: 'temperature', label: '体温' },
   { key: 'medicine', label: '吃药' },
   { key: 'vaccine', label: '疫苗' },
-  { key: 'illness', label: '生病' }
+  { key: 'illness', label: '生病' },
+  { key: 'growth', label: '成长' }
 ]
 const feedMetrics: Array<{ key: FeedMetric, label: string }> = [
   { key: 'feedCount', label: '次数' },
@@ -172,6 +174,7 @@ function dayDisplay (point: ChartPoint) {
 }
 
 export default function ReportPage () {
+  useAppShare()
   const [records, setRecords] = useState<BabyRecord[]>([])
   const [category, setCategory] = useState<RecordType>('feed')
   const [feedMetric, setFeedMetric] = useState<FeedMetric>('feedCount')
@@ -223,10 +226,18 @@ export default function ReportPage () {
   const temperatures = periodRecords.map(record => Number(record.meta?.temperature || 0)).filter(value => value > 0)
   const temperatureHigh = temperatures.length ? Math.max(...temperatures) : 0
   const temperatureLow = temperatures.length ? Math.min(...temperatures) : 0
+  const activeCategory = allCategories.find(item => item.key === category)?.label || ''
+  const latestTemperature = records
+    .filter(record => record.type === 'temperature')
+    .map(record => Number(record.meta?.temperature || 0))
+    .find(value => value > 0) || 0
+  const careAlerts = [
+    ...(latestTemperature >= 38 ? [`最新体温记录为 ${latestTemperature.toFixed(1)}°C，建议复测并按医生建议处理。`] : []),
+    ...(previousValue > 0 && currentValue > 0 && currentValue <= previousValue * 0.6 ? [`${activeCategory}较上一周期明显减少，建议结合宝宝实际状态留意记录。`] : [])
+  ]
   const hasData = points.some(point => point.value > 0)
   const selectedPoint = selectedBar ? points.find(p => p.key === selectedBar) : null
   const selectedDayRecords = selectedPoint ? activeRecords.filter(r => r.date === selectedPoint.key) : []
-  const activeCategory = allCategories.find(item => item.key === category)?.label || ''
   const chartTitle = category === 'temperature' ? `${activeCategory}趋势（每日最高）` : `${activeCategory}趋势`
 
   const changeCategory = (next: RecordType) => {
@@ -265,6 +276,8 @@ export default function ReportPage () {
           <View className='report-insight'><Text className='report-insight-label'>{category === 'temperature' ? '最高 / 最低' : '单日最高 / 最低'}</Text><Text className='report-insight-value'>{category === 'temperature' ? `${formatMetricValue(temperatureHigh, unit)} / ${formatMetricValue(temperatureLow, unit)}` : highestPoint && lowestPoint ? `${formatMetricValue(highestPoint.value, unit)} / ${formatMetricValue(lowestPoint.value, unit)}` : '--'}</Text></View>
         </View>
 
+        {careAlerts.length ? <View className='report-alerts'>{careAlerts.map(alert => <Text className='report-alert' key={alert}>{alert}</Text>)}</View> : null}
+
         <View className='chart-card'>
           <View className='chart-header'><Text>{chartTitle}</Text><Text>{unit}</Text></View>
           <View className='chart-plot'>
@@ -296,7 +309,7 @@ export default function ReportPage () {
 
         <Text className='recent-title'>最近记录</Text>
         {recentRecords.length > 0 ? recentRecords.map(record => <View className='record-card' key={record.id}>
-          <Image className='record-icon' src={iconForRecordType(record.type)} mode='aspectFit' />
+          <Image className='record-icon' style={{ transform: `scale(${recordIconVisualScale[record.type]})` }} src={iconForRecordType(record.type)} mode='aspectFit' />
           <View className='record-main'><Text className='record-title'>{record.title}</Text><Text className='record-detail'>{record.detail}</Text></View>
           <View className='record-meta'><Text>{formatDateLabel(record.date)}</Text><Text>{record.time}</Text></View>
         </View>) : <View className='empty-report'><Text className='empty-title'>暂无{activeCategory}记录</Text><Text className='empty-desc'>保存记录后会自动汇总到这里</Text></View>}

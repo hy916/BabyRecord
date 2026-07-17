@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button, Image, Input, Picker, ScrollView, Switch, Text, View } from '@tarojs/components'
-import Taro, { useDidShow, useLoad, useShareAppMessage } from '@tarojs/taro'
+import { Button, Image, Input, Picker, ScrollView, Switch, Text, Textarea, View } from '@tarojs/components'
+import Taro, { useDidShow, useLoad, useShareAppMessage, useShareTimeline } from '@tarojs/taro'
 import { babyStorageKey, isBabyInfoComplete } from '../../utils/baby'
 import { cacheFamily, createFamilyInvite, ensureCloudFamily, familyStorageKey, fetchCloudQuickActionConfig, joinFamilyByCode, joinFamilyByInvite, removeCloudFamilyMember, syncQuickActionConfigToCloud, updateCloudFamilyBaby, updateCloudFamilyMemberRole, type FamilyBabyInfo, type FamilyInfo } from '../../utils/family'
-import { appIcons, iconForRecordType, recordIcons } from '../../utils/icons'
+import { appIcons, iconForRecordType, recordIcons, recordIconVisualScale } from '../../utils/icons'
 import { lastMutatedRecordStorageKey, routeForRecordEdit } from '../../utils/record-edit'
-import { ReminderSettings, clearCloudReminderSettings, createDefaultReminderSettings, normalizeReminderSettings, reminderStorageKey, requestReminderSubscription, saveReminderSettings, syncReminderSettingsToCloud } from '../../utils/reminder'
-import { BabyRecord, RecordType, currentTimeValue, fetchRecordsFromCloud, formatDateLabel, getPendingRecordMutationCount, getRecords, pad, recordsStorageKey, relativeRecordLabel, removeAllRecordsForFamily, retryPendingRecordMutations, watchFamilyRecords } from '../../utils/records'
+import { ReminderSettings, clearCloudReminderSettings, createDefaultReminderSettings, fetchReminderSettingsFromCloud, getReminderSettings, normalizeReminderSettings, reminderStorageKey, requestReminderSubscription, saveReminderSettings, scheduleOneTimeReminder, syncReminderSettingsToCloud, type OneTimeReminder } from '../../utils/reminder'
+import { BabyRecord, RecordActivity, RecordType, currentTimeValue, fetchRecordActivitiesFromCloud, fetchRecordsFromCloud, formatDateLabel, getPendingRecordMutationCount, getRecords, pad, recordsStorageKey, relativeRecordLabel, removeAllRecordsForFamily, retryPendingRecordMutations, watchFamilyRecords } from '../../utils/records'
 import { generateQrMatrix } from '../../utils/qrcode'
 import { type SpeechResult, type SpeechState } from '../../utils/speech'
 import { parseSpeechCommand, buildRouteFromSpeech } from '../../utils/speech-parser'
+import { getSpeechVocabulary, saveSpeechVocabulary, speechVocabularyFromText, speechVocabularyToText, type SpeechVocabularyEntry } from '../../utils/speech-vocabulary'
+import { createChineseTextPdf } from '../../utils/pdf'
+import { clearCareDataFromCloud } from '../../utils/care'
 import { Tabs, VoiceFab } from '../../components/ui'
 import './index.scss'
 
@@ -31,16 +34,17 @@ const actionTemplates: QuickAction[] = [
   { title: '记体温', desc: '未开始', icon: recordIcons.temperature, path: '/pages/temperature/index', tone: 'red', recordType: 'temperature' },
   { title: '记吃药', desc: '未开始', icon: recordIcons.medicine, path: '/pages/medicine/index', tone: 'amber', recordType: 'medicine' },
   { title: '记疫苗', desc: '未开始', icon: recordIcons.vaccine, path: '/pages/vaccine/index', tone: 'teal', recordType: 'vaccine' },
-  { title: '记生病', desc: '未开始', icon: recordIcons.illness, path: '/pages/illness/index', tone: 'indigo', recordType: 'illness' }
+  { title: '记生病', desc: '未开始', icon: recordIcons.illness, path: '/pages/illness/index', tone: 'indigo', recordType: 'illness' },
+  { title: '记成长', desc: '未开始', icon: recordIcons.growth, path: '/pages/growth/index', tone: 'green', recordType: 'growth' }
 ]
 
 const voiceHints = [
-  '试试对我说：喂奶 150 毫升',
-  '试试对我说：换尿布 小便',
-  '试试对我说：宝宝睡觉',
-  '试试对我说：吃药 5 毫升',
-  '试试对我说：体温 38 度',
-  '试试对我说：辅食 30 克'
+  '例如：今天12点整母乳奶瓶喂养60毫升',
+  '例如：刚才小便换尿布，尿色偏黄',
+  '例如：从晚上十点睡到凌晨两点',
+  '例如：泵奶左右各60CC',
+  '例如：耳朵量了三十七点八度',
+  '例如：维D3两滴'
 ]
 
 const recordTypeLabels: Record<RecordType, string> = {
@@ -52,7 +56,8 @@ const recordTypeLabels: Record<RecordType, string> = {
   temperature: '体温',
   medicine: '吃药',
   vaccine: '疫苗',
-  illness: '生病'
+  illness: '生病',
+  growth: '成长'
 }
 
 type BabyInfo = {
@@ -91,6 +96,20 @@ type BabyDataPackage = {
 type StatRange = 'today' | 'yesterday' | 'all'
 type RecordDisplayMode = 'compact' | 'detail'
 
+type OneTimeReminderDraft = {
+  id: string
+  type: OneTimeReminder['type']
+  title: string
+  date: string
+  time: string
+}
+
+type VoiceReview = {
+  text: string
+  correctionFrom: string
+  correctionTo: string
+}
+
 const statRanges: Array<{ key: StatRange, label: string }> = [
   { key: 'today', label: '今日' },
   { key: 'yesterday', label: '昨日' },
@@ -107,10 +126,9 @@ const gestationalDayOptions = Array.from({ length: 7 }, (_, index) => `${index}�
 const deliveryTypes: BabyInfo['deliveryType'][] = ['顺产', '剖腹产']
 const familyRoles = ['爸爸', '妈妈', '爷爷奶奶', '外公外婆', '其他家人']
 const caregiverRoles = ['爸爸', '妈妈', '爷爷', '奶奶', '外公', '外婆', '其他']
-const reminderRecordTypes: RecordType[] = ['feed', 'medicine']
+const reminderRecordTypes: OneTimeReminder['type'][] = ['feed', 'medicine']
 const defaultQuickActionOrder = actionTemplates.map(item => item.recordType)
 const defaultQuickActionTypes = defaultQuickActionOrder.slice(0, 6)
-const customQuickIconTypes: RecordType[] = ['medicine', 'vaccine', 'illness']
 
 function createDefaultBaby (): BabyInfo {
   return {
@@ -154,6 +172,24 @@ function createDefaultFamily (babyName = ''): FamilyInfo {
       }
     ]
   }
+}
+
+function oneTimeReminderDraftFrom (reminder: OneTimeReminder): OneTimeReminderDraft {
+  const scheduledAt = new Date(reminder.scheduledAt)
+  return {
+    id: reminder.id,
+    type: reminder.type,
+    title: reminder.title,
+    date: `${scheduledAt.getFullYear()}-${pad(scheduledAt.getMonth() + 1)}-${pad(scheduledAt.getDate())}`,
+    time: `${pad(scheduledAt.getHours())}:${pad(scheduledAt.getMinutes())}`
+  }
+}
+
+function scheduledAtFromDraft (draft: OneTimeReminderDraft) {
+  const [year, month, day] = draft.date.split('-').map(Number)
+  const [hour, minute] = draft.time.split(':').map(Number)
+  if (![year, month, day, hour, minute].every(Number.isFinite)) return Number.NaN
+  return new Date(year, month - 1, day, hour, minute, 0, 0).getTime()
 }
 
 function normalizeQuickActionOrder (saved?: unknown): RecordType[] {
@@ -395,6 +431,9 @@ function compactRecordSummary (record: BabyRecord) {
       const severity = String(record.meta?.severity || '')
       return `生病${separator}${symptom}${severity ? `（${severity}）` : ''}`
     }
+    case 'growth': {
+      return `成长${separator}${record.detail || fallback}`
+    }
   }
 }
 
@@ -510,7 +549,18 @@ export default function Index () {
   const [familyTab, setFamilyTab] = useState(0)
   const [showFamilyCode, setShowFamilyCode] = useState(false)
   const [showReminderPanel, setShowReminderPanel] = useState(false)
+  const [reminderManagerType, setReminderManagerType] = useState<OneTimeReminder['type'] | null>(null)
+  const [oneTimeReminderDraft, setOneTimeReminderDraft] = useState<OneTimeReminderDraft | null>(null)
   const [showDataPanel, setShowDataPanel] = useState(false)
+  const [showActivityLog, setShowActivityLog] = useState(false)
+  const [recordActivities, setRecordActivities] = useState<RecordActivity[]>([])
+  const [activityLogPage, setActivityLogPage] = useState(0)
+  const [activityLogHasMore, setActivityLogHasMore] = useState(false)
+  const [activityLogLoading, setActivityLogLoading] = useState(false)
+  const [showSpeechVocabularyPanel, setShowSpeechVocabularyPanel] = useState(false)
+  const [speechVocabulary, setSpeechVocabulary] = useState<SpeechVocabularyEntry[]>(() => getSpeechVocabulary())
+  const [speechVocabularyDraft, setSpeechVocabularyDraft] = useState('')
+  const [voiceReview, setVoiceReview] = useState<VoiceReview | null>(null)
   const [joinFamilyCode, setJoinFamilyCode] = useState('')
   const [recordDisplayCount, setRecordDisplayCount] = useState(5)
   const [recordDisplayMode, setRecordDisplayMode] = useState<RecordDisplayMode>(() => normalizeRecordDisplayMode(Taro.getStorageSync(recordDisplayModeStorageKey)))
@@ -722,8 +772,13 @@ export default function Index () {
   }
 
   useShareAppMessage(() => ({
-    title: `邀请你一起记录${baby.name || '宝宝'}的成长`,
-    path: inviteToken ? buildInvitePath(family, inviteToken) : '/pages/index/index'
+    title: '宝宝记录 - 轻松记录宝宝成长日常',
+    path: '/pages/index/index'
+  }))
+
+  useShareTimeline(() => ({
+    title: '宝宝记录 - 轻松记录宝宝成长日常',
+    query: ''
   }))
 
   useLoad((options) => {
@@ -849,10 +904,16 @@ export default function Index () {
     voiceHintIndexRef.current = nextHintIndex
     setVoiceHint(voiceHints[nextHintIndex])
     setVoiceHintKey(Date.now())
-    const nextRecords = getRecords()
     const savedReminder = normalizeReminderSettings(Taro.getStorageSync<Partial<ReminderSettings>>(reminderStorageKey))
-    setRecords(nextRecords)
-    refreshPendingSyncCount(family.id)
+    if (familyCloudReady && family.id) {
+      void fetchRecordsFromCloud(family.id).then(nextRecords => {
+        setRecords(nextRecords)
+        refreshPendingSyncCount(family.id)
+      })
+    } else {
+      setRecords(getRecords())
+      refreshPendingSyncCount(family.id)
+    }
     setReminderSettings(savedReminder)
     setReminderDraft(savedReminder)
     const lastMutatedRecordId = Taro.getStorageSync<string>(lastMutatedRecordStorageKey)
@@ -953,6 +1014,7 @@ export default function Index () {
           if (clearCloud) {
             await removeAllRecordsForFamily(family.id)
             await clearCloudReminderSettings(family.id)
+            await clearCareDataFromCloud()
           }
           resetLocalData()
           Taro.showToast({ title: '已清除', icon: 'success' })
@@ -989,14 +1051,72 @@ export default function Index () {
   }
 
   const openReminderPanel = () => {
-    setReminderDraft(reminderSettings)
+    const next = getReminderSettings()
+    setReminderSettings(next)
+    setReminderDraft(next)
     setShowEditor(false)
     setShowReminderPanel(true)
+    if (familyCloudReady && family.id) {
+      void fetchReminderSettingsFromCloud(family.id).then(cloudSettings => {
+        if (!cloudSettings) return
+        setReminderSettings(cloudSettings)
+        setReminderDraft(cloudSettings)
+        saveReminderSettings(cloudSettings)
+      })
+    }
   }
 
   const openDataPanel = () => {
     setShowEditor(false)
     setShowDataPanel(true)
+  }
+
+  const returnToSettings = () => {
+    setShowFamilyPanel(false)
+    setShowReminderPanel(false)
+    setShowDataPanel(false)
+    setShowActivityLog(false)
+    setShowSpeechVocabularyPanel(false)
+    setEditorTab('settings')
+    setShowEditor(true)
+  }
+
+  const loadActivityLogPage = async (page: number) => {
+    if (!familyCloudReady || !family.id) return
+    setActivityLogLoading(true)
+    Taro.showLoading({ title: '正在读取日志' })
+    try {
+      const result = await fetchRecordActivitiesFromCloud(family.id, page)
+      setRecordActivities(result.activities)
+      setActivityLogPage(page)
+      setActivityLogHasMore(result.hasMore)
+    } finally {
+      setActivityLogLoading(false)
+      Taro.hideLoading()
+    }
+  }
+
+  const openActivityLog = async () => {
+    setShowEditor(false)
+    setShowActivityLog(true)
+    setActivityLogPage(0)
+    setActivityLogHasMore(false)
+    setRecordActivities([])
+    await loadActivityLogPage(0)
+  }
+
+  const openSpeechVocabularyPanel = () => {
+    setSpeechVocabularyDraft(speechVocabularyToText(speechVocabulary))
+    setShowEditor(false)
+    setShowSpeechVocabularyPanel(true)
+  }
+
+  const saveSpeechVocabularyDraft = () => {
+    const next = speechVocabularyFromText(speechVocabularyDraft)
+    saveSpeechVocabulary(next)
+    setSpeechVocabulary(next)
+    setShowSpeechVocabularyPanel(false)
+    Taro.showToast({ title: '语音词库已保存', icon: 'success' })
   }
 
   const buildDataPackage = async (): Promise<BabyDataPackage> => ({
@@ -1065,7 +1185,7 @@ export default function Index () {
       const summary = await buildDoctorSummary()
       const date = todayValue().replace(/-/g, '')
       await Taro.setClipboardData({ data: summary })
-      await writeShareFile(`baby-record-summary-${date}.txt`, summary)
+      await writeShareFile(`baby-record-summary-${date}.pdf`, createChineseTextPdf(summary.split('\n')))
     } catch {
       Taro.showModal({
         title: '已复制记录摘要',
@@ -1182,6 +1302,14 @@ export default function Index () {
     })
   }
 
+  const openReminderTimeManager = (type: OneTimeReminder['type']) => {
+    if (!reminderDraft.enabled) {
+      Taro.showToast({ title: '请先开启订阅消息提醒', icon: 'none' })
+      return
+    }
+    setReminderManagerType(type)
+  }
+
   const saveReminder = async () => {
     const activeTypes = reminderRecordTypes.filter(type => reminderDraft.items[type])
     if (reminderDraft.enabled && activeTypes.length === 0) {
@@ -1212,6 +1340,7 @@ export default function Index () {
 
     const next = normalizeReminderSettings({
       ...reminderDraft,
+      dailyEnabled: reminderDraft.enabled,
       subscribeAccepted
     })
     if (next.enabled) {
@@ -1241,6 +1370,117 @@ export default function Index () {
     Taro.showToast({ title: next.enabled ? '已预约下一次提醒' : '提醒已关闭', icon: 'success' })
   }
 
+  const saveOneTimeReminderSettings = async (next: ReminderSettings) => {
+    if (!familyCloudReady || !family.id) {
+      Taro.showModal({
+        title: '云端提醒未就绪',
+        content: '一次性提醒需要先同步到云端，暂时不能修改。请检查网络后重试。',
+        showCancel: false,
+        confirmColor: '#f75b9c'
+      })
+      return false
+    }
+
+    const synced = await syncReminderSettingsToCloud(family.id, next)
+    if (!synced) {
+      Taro.showToast({ title: '云端同步失败', icon: 'none' })
+      return false
+    }
+
+    setReminderSettings(next)
+    setReminderDraft(current => normalizeReminderSettings({
+      ...current,
+      items: next.items,
+      oneTimeReminders: next.oneTimeReminders
+    }))
+    saveReminderSettings(next)
+    return true
+  }
+
+  const startOneTimeReminderCreation = (type: OneTimeReminder['type']) => {
+    setOneTimeReminderDraft({
+      id: '',
+      type,
+      title: '',
+      date: todayValue(),
+      time: currentTimeValue()
+    })
+  }
+
+  const saveOneTimeReminderEdit = async () => {
+    if (!oneTimeReminderDraft) return
+
+    const isNewReminder = !oneTimeReminderDraft.id
+    const title = oneTimeReminderDraft.title.trim().slice(0, 20) || (oneTimeReminderDraft.type === 'feed' ? '下一次喂奶' : '按时用药')
+    const scheduledAt = scheduledAtFromDraft(oneTimeReminderDraft)
+    if (!Number.isFinite(scheduledAt) || scheduledAt <= Date.now()) {
+      Taro.showToast({ title: '请设置未来的提醒时间', icon: 'none' })
+      return
+    }
+
+    if (isNewReminder && !await requestReminderSubscription([oneTimeReminderDraft.type])) return
+
+    const createdReminder: OneTimeReminder = {
+      id: `manual-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      type: oneTimeReminderDraft.type,
+      title,
+      scheduledAt,
+      createdAt: Date.now()
+    }
+
+    const next = normalizeReminderSettings({
+      ...reminderSettings,
+      enabled: isNewReminder ? true : reminderSettings.enabled,
+      dailyEnabled: reminderSettings.dailyEnabled,
+      subscribeAccepted: isNewReminder ? true : reminderSettings.subscribeAccepted,
+      items: isNewReminder ? { ...reminderSettings.items, [oneTimeReminderDraft.type]: true } : reminderSettings.items,
+      oneTimeReminders: isNewReminder
+        ? [...(reminderSettings.oneTimeReminders || []), createdReminder]
+        : (reminderSettings.oneTimeReminders || []).map(item => item.id === oneTimeReminderDraft.id
+            ? { ...item, title, scheduledAt, status: 'pending', sentAt: undefined, failedAt: undefined, failureReason: undefined }
+            : item)
+    })
+    if (!await saveOneTimeReminderSettings(next)) return
+    setOneTimeReminderDraft(null)
+    Taro.showToast({ title: isNewReminder ? '提醒已创建' : '提醒已更新', icon: 'success' })
+  }
+
+  const retryOneTimeReminder = async (reminder: OneTimeReminder) => {
+    if (!await requestReminderSubscription([reminder.type])) return
+    const retryAt = new Date(Date.now() + 5 * 60 * 1000)
+    const next = normalizeReminderSettings({
+      ...reminderSettings,
+      enabled: true,
+      subscribeAccepted: true,
+      items: { ...reminderSettings.items, [reminder.type]: true },
+      oneTimeReminders: (reminderSettings.oneTimeReminders || []).map(item => item.id === reminder.id
+        ? { ...item, scheduledAt: retryAt.getTime(), status: 'pending', sentAt: undefined, failedAt: undefined, failureReason: undefined }
+        : item)
+    })
+    if (!await saveOneTimeReminderSettings(next)) return
+    Taro.showToast({ title: '已安排 5 分钟后重试', icon: 'success' })
+  }
+
+  const removeOneTimeReminder = async () => {
+    if (!oneTimeReminderDraft) return
+
+    const confirmed = await Taro.showModal({
+      title: '删除提醒',
+      content: `不再提醒“${oneTimeReminderDraft.title || (oneTimeReminderDraft.type === 'feed' ? '下一次喂奶' : '按时用药')}”。`,
+      confirmText: '删除',
+      confirmColor: '#e75b68'
+    })
+    if (!confirmed.confirm) return
+
+    const next = normalizeReminderSettings({
+      ...reminderSettings,
+      oneTimeReminders: (reminderSettings.oneTimeReminders || []).filter(item => item.id !== oneTimeReminderDraft.id)
+    })
+    if (!await saveOneTimeReminderSettings(next)) return
+    setOneTimeReminderDraft(null)
+    Taro.showToast({ title: '提醒已删除', icon: 'success' })
+  }
+
   const copyFamilyCode = () => {
     const code = family.familyCode || family.id
     Taro.setClipboardData({
@@ -1249,20 +1489,81 @@ export default function Index () {
     })
   }
 
-  const handleVoiceComplete = (result: SpeechResult) => {
-    if (result.success && result.result) {
-      const parsed = parseSpeechCommand(result.result)
+  const handleVoiceReminder = async (type: 'feed' | 'medicine', reminderAt: string, title: string) => {
+    const scheduledAt = Number(reminderAt)
+    if (!Number.isFinite(scheduledAt) || scheduledAt <= Date.now()) {
+      Taro.showToast({ title: '提醒时间无效', icon: 'none' })
+      return
+    }
+
+    const target = new Date(scheduledAt)
+    const label = `${target.getMonth() + 1}月${target.getDate()}日 ${String(target.getHours()).padStart(2, '0')}:${String(target.getMinutes()).padStart(2, '0')}`
+    try {
+      const confirmed = await Taro.showModal({
+        title: '创建语音提醒',
+        content: `${label} 提醒${title}`,
+        confirmText: '创建',
+        confirmColor: '#f75b9c'
+      })
+      if (!confirmed.confirm) return
+
+      const accepted = await requestReminderSubscription([type])
+      if (!accepted) return
+
+      const synced = await scheduleOneTimeReminder({ type, scheduledAt, title })
+      if (synced) {
+        const next = getReminderSettings()
+        setReminderSettings(next)
+        setReminderDraft(next)
+      }
+      Taro.showToast({
+        title: synced ? '提醒已创建' : '云端同步失败',
+        icon: synced ? 'success' : 'none'
+      })
+    } catch {
+      Taro.showToast({ title: '提醒创建失败', icon: 'none' })
+    }
+  }
+
+  const executeVoiceCommand = async (text: string) => {
+      const parsed = parseSpeechCommand(text, speechVocabulary)
       if (parsed) {
+        if ((parsed.type === 'feed' || parsed.type === 'medicine') && parsed.params.reminderAt) {
+          await handleVoiceReminder(parsed.type, parsed.params.reminderAt, parsed.params.reminderTitle || (parsed.type === 'feed' ? '下一次喂奶' : '按时用药'))
+          return
+        }
         const route = buildRouteFromSpeech(parsed)
         Taro.navigateTo({ url: route })
       } else {
         Taro.showModal({
           title: '未能识别指令',
-          content: `识别结果：${result.result}\n请尝试说出如"喂奶120毫升"、"换尿布"、"睡觉"等`,
+          content: `识别结果：${text}\n请尝试说出如"喂奶120毫升"、"换尿布"、"睡觉"等`,
           showCancel: false,
           confirmColor: '#f75b9c'
         })
       }
+  }
+
+  const saveVoiceCorrectionAndExecute = () => {
+    if (!voiceReview) return
+    const from = voiceReview.correctionFrom.trim()
+    const to = voiceReview.correctionTo.trim()
+    if (!from || !to || from === to) {
+      Taro.showToast({ title: '请填写不同的纠错词', icon: 'none' })
+      return
+    }
+    const next = [...speechVocabulary, { from, to }]
+    saveSpeechVocabulary(next)
+    const normalized = getSpeechVocabulary()
+    setSpeechVocabulary(normalized)
+    const text = voiceReview.text
+    setVoiceReview(null)
+    void executeVoiceCommand(text)
+  }
+
+  const handleVoiceComplete = async (result: SpeechResult) => {
+    if (result.success && result.result) {
+      setVoiceReview({ text: result.result, correctionFrom: '', correctionTo: '' })
       return
     }
 
@@ -1518,6 +1819,7 @@ export default function Index () {
   const medicineCount = rangedRecords.filter(record => record.type === 'medicine').length
   const vaccineCount = rangedRecords.filter(record => record.type === 'vaccine').length
   const illnessCount = rangedRecords.filter(record => record.type === 'illness').length
+  const growthCount = rangedRecords.filter(record => record.type === 'growth').length
   const rangeFeedRecords = rangedRecords.filter(record => record.type === 'feed')
   const rangeDiaperRecords = rangedRecords.filter(record => record.type === 'diaper')
   const rangePumpRecords = rangedRecords.filter(record => record.type === 'pump')
@@ -1527,6 +1829,7 @@ export default function Index () {
   const rangeMedicineRecords = rangedRecords.filter(record => record.type === 'medicine')
   const rangeVaccineRecords = rangedRecords.filter(record => record.type === 'vaccine')
   const rangeIllnessRecords = rangedRecords.filter(record => record.type === 'illness')
+  const rangeGrowthRecords = rangedRecords.filter(record => record.type === 'growth')
   const latestTemperature = rangeTemperatureRecords[0]?.detail.match(/\d+(?:\.\d+)?°C/)?.[0] || '--'
   const diaperSummary = diaperBreakdown(rangeDiaperRecords)
   const visibleRecords = selectedRecordType
@@ -1558,13 +1861,19 @@ export default function Index () {
     temperature: { title: '体温统计', count: temperatureCount, extra: latestTemperature, numClass: 'stat-num--temperature' },
     medicine: { title: '吃药统计', count: medicineCount, extra: rangeMedicineRecords[0]?.detail || '暂无记录', numClass: 'stat-num--pump' },
     vaccine: { title: '疫苗统计', count: vaccineCount, extra: rangeVaccineRecords[0]?.detail || '暂无记录', numClass: 'stat-num--feed' },
-    illness: { title: '生病统计', count: illnessCount, extra: rangeIllnessRecords[0]?.detail || '暂无记录', numClass: 'stat-num--temperature' }
+    illness: { title: '生病统计', count: illnessCount, extra: rangeIllnessRecords[0]?.detail || '暂无记录', numClass: 'stat-num--temperature' },
+    growth: { title: '成长统计', count: growthCount, extra: rangeGrowthRecords[0]?.detail || '暂无记录', numClass: 'stat-num--feed' }
   }
   const selectedStatTypes = quickActionOrder.filter(type => quickActionTypes.includes(type))
   const primaryStatTypes = selectedStatTypes.slice(0, quickActionColumns)
   const extraStatTypes = selectedStatTypes.slice(quickActionColumns)
 
   const topBarHeight = statusBarHeight + navBarHeight
+  const managedOneTimeReminders = (reminderSettings.oneTimeReminders || [])
+    .filter(item => item.scheduledAt > Date.now() - 7 * 24 * 60 * 60 * 1000)
+    .sort((first, second) => first.scheduledAt - second.scheduledAt)
+  const activityItems = recordActivities
+
   return (
     <View className='home-page'>
       <View className='home-top' style={{ paddingTop: `${statusBarHeight}px` }}>
@@ -1673,7 +1982,7 @@ export default function Index () {
                   key={record.id}
                   onClick={() => openRecordDetail(record)}
                 >
-                  <Image className='history-icon' src={iconForRecordType(record.type)} mode='aspectFit' />
+                  <Image className='history-icon' style={{ transform: `scale(${recordIconVisualScale[record.type]})` }} src={iconForRecordType(record.type)} mode='aspectFit' />
                   <View className='history-main'>
                     <Text className='history-title'>{recordDisplayMode === 'compact' ? compactRecordSummary(record) : `${record.title} · ${record.detail}`}</Text>
                     {record.note && recordDisplayMode === 'detail' ? <Text className='history-note'>{record.note}</Text> : null}
@@ -1756,7 +2065,7 @@ export default function Index () {
                   onLongPress={() => startQuickDrag(item.recordType)}
                   onClick={() => openQuickAction(item)}
                 >
-                  <Image className={`quick-icon ${customQuickIconTypes.includes(item.recordType) ? '' : 'quick-icon--legacy'}`} src={item.icon} mode='aspectFit' />
+                  <Image className='quick-icon' style={{ transform: `scale(${recordIconVisualScale[item.recordType]})` }} src={item.icon} mode='aspectFit' />
                   <Text className='quick-title'>{item.title}</Text>
                   <Text className='quick-desc'>{item.desc}</Text>
                 </View>
@@ -1803,7 +2112,7 @@ export default function Index () {
                     className={`quick-config-chip ${selected ? 'quick-config-chip--selected' : ''}`}
                     onClick={() => toggleQuickActionType(type)}
                   >
-                    <Image className={`quick-config-chip-icon ${customQuickIconTypes.includes(type) ? '' : 'quick-config-chip-icon--legacy'}`} src={iconForRecordType(type)} mode='aspectFit' />
+                    <Image className='quick-config-chip-icon' style={{ transform: `scale(${recordIconVisualScale[type]})` }} src={iconForRecordType(type)} mode='aspectFit' />
                     <Text className='quick-config-chip-label'>{recordTypeLabels[type]}</Text>
                     <Text className='quick-config-chip-mark'>{selected ? '−' : '+'}</Text>
                   </View>
@@ -1827,15 +2136,15 @@ export default function Index () {
               </View>
               <Text className='data-badge'>{baby.name || '宝宝'}</Text>
             </View>
-            <Text className='data-tip'>导出备份可在其他账号导入；医生摘要会生成便于阅读的文本记录。</Text>
+            <Text className='data-tip'>导出备份可在其他账号导入；医生摘要会生成便于阅读和分享的 PDF。</Text>
             <View className='data-actions'>
               <View className='data-action data-action--primary' onClick={exportBackup}>
                 <Text className='data-action-title'>导出完整备份</Text>
                 <Text className='data-action-desc'>JSON 文件，可重新导入</Text>
               </View>
               <View className='data-action data-action--green' onClick={exportDoctorSummary}>
-                <Text className='data-action-title'>导出医生查看</Text>
-                <Text className='data-action-desc'>TXT 摘要，按时间列出记录</Text>
+                <Text className='data-action-title'>导出医生摘要</Text>
+                <Text className='data-action-desc'>PDF 摘要，按时间列出记录</Text>
               </View>
               <View className='data-action' onClick={importFromFile}>
                 <Text className='data-action-title'>选择文件导入</Text>
@@ -1848,13 +2157,28 @@ export default function Index () {
             </View>
             </ScrollView>
             <View className='editor-actions'>
+              <View className='editor-btn editor-btn--ghost' onClick={returnToSettings}>返回设置</View>
               <View className='editor-btn editor-btn--ghost' onClick={() => setShowDataPanel(false)}>关闭</View>
             </View>
 	          </View>
 	        </View>
-	      )}
+      )}
+
+      {showActivityLog && (
+        <View className='editor-mask'>
+          <View className='modal-backdrop' catchMove />
+          <View className='activity-log-panel' onTouchMove={stopModalTouchMove}>
+            <Text className='editor-title'>操作日志</Text>
+            <ScrollView className='activity-log-scroll' scrollY enableFlex showScrollbar={false} onTouchMove={stopModalTouchMove}>
+              {!familyCloudReady ? <Text className='activity-log-empty'>加入并同步家庭后，可查看成员的新增、修改和删除记录。</Text> : activityLogLoading ? <Text className='activity-log-empty'>正在读取操作日志...</Text> : activityItems.length ? activityItems.map(activity => <View className='activity-log-row' key={activity.id}><View><Text className='activity-log-title'>{activity.actorRole || activity.actorName} {activity.action === 'create' ? '新增了' : activity.action === 'update' ? '修改了' : '删除了'} {activity.title}</Text><Text className='activity-log-meta'>{new Date(activity.createdAt).toLocaleString()} · {activity.detail}</Text></View></View>) : <Text className='activity-log-empty'>暂无操作日志。</Text>}
+            </ScrollView>
+            {familyCloudReady ? <View className='activity-log-pagination'><Text className={activityLogPage === 0 ? 'activity-log-page-btn activity-log-page-btn--disabled' : 'activity-log-page-btn'} onClick={() => activityLogPage > 0 && void loadActivityLogPage(activityLogPage - 1)}>上一页</Text><Text className='activity-log-page-num'>第 {activityLogPage + 1} 页</Text><Text className={activityLogHasMore ? 'activity-log-page-btn' : 'activity-log-page-btn activity-log-page-btn--disabled'} onClick={() => activityLogHasMore && void loadActivityLogPage(activityLogPage + 1)}>下一页</Text></View> : null}
+            <View className='editor-actions'><View className='editor-btn editor-btn--ghost' onClick={returnToSettings}>返回设置</View><View className='editor-btn editor-btn--ghost' onClick={() => setShowActivityLog(false)}>关闭</View></View>
+          </View>
+        </View>
+      )}
 	
-	      {showReminderPanel && (
+      {showReminderPanel && (
         <View className='editor-mask'>
           <View className='modal-backdrop' catchMove />
           <View className='reminder-panel' onTouchMove={stopModalTouchMove}>
@@ -1884,28 +2208,135 @@ export default function Index () {
                       <Text className='reminder-item-name'>{recordTypeLabels[type]}</Text>
                       <Text className='reminder-item-status'>{reminderDraft.items[type] ? '已选择' : '未选择'}</Text>
                     </View>
-                    <Picker
-                      mode='time'
-                      value={reminderDraft.times[type] || reminderDraft.time}
-                      disabled={!reminderDraft.enabled || !reminderDraft.items[type]}
-                      onChange={(event) => updateReminderItemTime(type, String(event.detail.value))}
+                    <View
+                      className={`reminder-time ${(!reminderDraft.enabled || !reminderDraft.items[type]) ? 'reminder-time--disabled' : ''}`}
+                      onClick={() => reminderDraft.items[type] && openReminderTimeManager(type)}
                     >
-                      <View className={`reminder-time ${(!reminderDraft.enabled || !reminderDraft.items[type]) ? 'reminder-time--disabled' : ''}`}>
-                        <Text>{reminderDraft.times[type] || reminderDraft.time}</Text>
-                        <Text className='editor-chevron'>›</Text>
-                      </View>
-                    </Picker>
+                      <Text>{reminderDraft.times[type] || reminderDraft.time}</Text>
+                      <Text className='editor-chevron'>›</Text>
+                    </View>
                   </View>
                 ))}
               </View>
             </View>
 
-            <Text className='reminder-tip'>当前已接入喂奶和吃药提醒模板。每次保存开启状态都会申请微信对下一次提醒的授权，云端会按所选时间发送；收到后需再次开启以续订。</Text>
+            <Text className='reminder-tip'>点击项目右侧时间，可管理每日提醒和该项目的一次性提醒。每次保存开启状态都会申请微信对下一次提醒的授权。</Text>
             </ScrollView>
 
-            <View className='editor-actions'>
+            <View className='editor-actions editor-actions--three'>
+              <View className='editor-btn editor-btn--ghost' onClick={returnToSettings}>返回设置</View>
               <View className='editor-btn editor-btn--ghost' onClick={() => setShowReminderPanel(false)}>取消</View>
               <View className='editor-btn' onClick={saveReminder}>保存</View>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {reminderManagerType && (
+        <View className='editor-mask'>
+          <View className='modal-backdrop' catchMove />
+          <View className='baby-editor reminder-time-manager' onTouchMove={stopModalTouchMove}>
+            <Text className='editor-title'>{recordTypeLabels[reminderManagerType]}提醒</Text>
+            <ScrollView className='editor-tab-content reminder-time-manager-content' scrollY enableFlex showScrollbar={false} onTouchMove={stopModalTouchMove}>
+              <View className='editor-row'>
+                <Text className='editor-label'>每日提醒时间</Text>
+                <Picker
+                  mode='time'
+                  value={reminderDraft.times[reminderManagerType] || reminderDraft.time}
+                  onChange={event => updateReminderItemTime(reminderManagerType, String(event.detail.value))}
+                >
+                  <View className='editor-picker'>
+                    <Text>{reminderDraft.times[reminderManagerType] || reminderDraft.time}</Text>
+                    <Text className='editor-chevron'>›</Text>
+                  </View>
+                </Picker>
+              </View>
+              <View className='reminder-time-manager-section'>
+                <Text className='reminder-section-title'>一次性提醒</Text>
+                {managedOneTimeReminders.filter(item => item.type === reminderManagerType).length > 0 ? (
+                  <View className='one-time-reminder-list'>
+                    {managedOneTimeReminders.filter(item => item.type === reminderManagerType).map(reminder => {
+                      const draft = oneTimeReminderDraftFrom(reminder)
+                      return (
+                        <View key={reminder.id} className='one-time-reminder-row' onClick={() => setOneTimeReminderDraft(draft)}>
+                          <View className='one-time-reminder-main'>
+                            <Text className='one-time-reminder-title'>{reminder.title}</Text>
+                            <Text className='one-time-reminder-meta'>{formatDateLabel(draft.date)} {draft.time} · {reminder.status === 'sent' ? '已发送' : reminder.status === 'failed' ? `发送失败${reminder.failureReason ? `：${reminder.failureReason}` : ''}` : '待发送'}</Text>
+                          </View>
+                          {reminder.status === 'failed' ? <Text className='one-time-reminder-retry' onClick={event => { event.stopPropagation(); void retryOneTimeReminder(reminder) }}>重试</Text> : <Text className='editor-chevron'>›</Text>}
+                        </View>
+                      )
+                    })}
+                  </View>
+                ) : (
+                  <Text className='one-time-reminder-empty'>还没有一次性提醒。</Text>
+                )}
+                <View className='reminder-time-manager-add' onClick={() => startOneTimeReminderCreation(reminderManagerType)}>新增一次性提醒</View>
+              </View>
+            </ScrollView>
+            <View className='editor-actions reminder-time-manager-actions'>
+              <View className='editor-btn editor-btn--ghost' onClick={() => setReminderManagerType(null)}>完成</View>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {oneTimeReminderDraft && (
+        <View className='editor-mask'>
+          <View className='modal-backdrop' catchMove />
+          <View className='baby-editor one-time-reminder-editor' onTouchMove={stopModalTouchMove}>
+            <Text className='editor-title'>{oneTimeReminderDraft.id ? '编辑一次性提醒' : '新增文字提醒'}</Text>
+            <View className='editor-row'>
+              <Text className='editor-label'>提醒类型</Text>
+              <Text className='one-time-reminder-type'>{recordTypeLabels[oneTimeReminderDraft.type]}</Text>
+            </View>
+            <View className='editor-row'>
+              <Text className='editor-label'>提醒内容</Text>
+              <Input
+                className='editor-input'
+                value={oneTimeReminderDraft.title}
+                maxlength={20}
+                placeholder={oneTimeReminderDraft.type === 'feed' ? '下一次喂奶' : '按时用药'}
+                placeholderClass='note-placeholder'
+                onInput={event => {
+                  const value = String(event.detail.value)
+                  setOneTimeReminderDraft({ ...oneTimeReminderDraft, title: value })
+                  return value
+                }}
+              />
+            </View>
+            <View className='editor-row'>
+              <Text className='editor-label'>提醒日期</Text>
+              <Picker
+                mode='date'
+                value={oneTimeReminderDraft.date}
+                onChange={event => setOneTimeReminderDraft({ ...oneTimeReminderDraft, date: String(event.detail.value) })}
+              >
+                <View className='editor-picker'>
+                  <Text>{oneTimeReminderDraft.date}</Text>
+                  <Text className='editor-chevron'>›</Text>
+                </View>
+              </Picker>
+            </View>
+            <View className='editor-row'>
+              <Text className='editor-label'>提醒时间</Text>
+              <Picker
+                mode='time'
+                value={oneTimeReminderDraft.time}
+                onChange={event => setOneTimeReminderDraft({ ...oneTimeReminderDraft, time: String(event.detail.value) })}
+              >
+                <View className='editor-picker'>
+                  <Text>{oneTimeReminderDraft.time}</Text>
+                  <Text className='editor-chevron'>›</Text>
+                </View>
+              </Picker>
+            </View>
+            <View className={`editor-actions one-time-reminder-editor-actions ${oneTimeReminderDraft.id ? 'one-time-reminder-editor-actions--edit' : ''}`}>
+              {oneTimeReminderDraft.id && (
+                <View className='editor-btn editor-btn--danger' onClick={() => void removeOneTimeReminder()}>删除</View>
+              )}
+              <View className='editor-btn editor-btn--ghost' onClick={() => setOneTimeReminderDraft(null)}>取消</View>
+              <View className='editor-btn' onClick={() => void saveOneTimeReminderEdit()}>保存</View>
             </View>
           </View>
         </View>
@@ -2085,7 +2516,8 @@ export default function Index () {
               </ScrollView>
             )}
 
-            <View className='editor-actions'>
+            <View className='editor-actions editor-actions--three'>
+              <View className='editor-btn editor-btn--ghost' onClick={returnToSettings}>返回设置</View>
               <View className='editor-btn editor-btn--ghost' onClick={() => setShowFamilyPanel(false)}>关闭</View>
               {familyTab === 0 ? (
                 <Button className='editor-btn editor-btn--share' openType='share'>邀请</Button>
@@ -2094,6 +2526,57 @@ export default function Index () {
               ) : (
                 <View className='editor-btn' onClick={() => void submitJoinFamilyCode()}>加入</View>
               )}
+            </View>
+          </View>
+        </View>
+      )}
+
+      {showSpeechVocabularyPanel && (
+        <View className='editor-mask'>
+          <View className='modal-backdrop' catchMove />
+          <View className='baby-editor voice-vocabulary-panel' onTouchMove={stopModalTouchMove}>
+            <Text className='editor-title'>语音词库</Text>
+            <Text className='voice-vocabulary-hint'>已预置常用纠错词；每行可填写“误识别=正确词”，例如：医生菌=益生菌</Text>
+            <Textarea
+              className='voice-vocabulary-input'
+              value={speechVocabularyDraft}
+              maxlength={600}
+              placeholder='医生菌=益生菌\n维生素阿弟=维生素AD'
+              placeholderClass='note-placeholder'
+              onInput={event => {
+                setSpeechVocabularyDraft(String(event.detail.value))
+                return event.detail.value
+              }}
+            />
+            <View className='editor-actions editor-actions--three'>
+              <View className='editor-btn editor-btn--ghost' onClick={returnToSettings}>返回设置</View>
+              <View className='editor-btn editor-btn--ghost' onClick={() => setShowSpeechVocabularyPanel(false)}>取消</View>
+              <View className='editor-btn' onClick={saveSpeechVocabularyDraft}>保存</View>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {voiceReview && (
+        <View className='editor-mask'>
+          <View className='modal-backdrop' catchMove />
+          <View className='baby-editor voice-review-panel' onTouchMove={stopModalTouchMove}>
+            <Text className='editor-title'>确认语音内容</Text>
+            <Text className='voice-vocabulary-hint'>可直接执行；遇到同音词时，填写下方两项即可同时加入词库。</Text>
+            <Input className='voice-review-input' value={voiceReview.text} maxlength={100} onInput={event => setVoiceReview({ ...voiceReview, text: String(event.detail.value) })} />
+            <View className='voice-review-correction'>
+              <Input className='voice-review-word' value={voiceReview.correctionFrom} placeholder='误识别词' placeholderClass='note-placeholder' maxlength={20} onInput={event => setVoiceReview({ ...voiceReview, correctionFrom: String(event.detail.value) })} />
+              <Text className='voice-review-arrow'>→</Text>
+              <Input className='voice-review-word' value={voiceReview.correctionTo} placeholder='正确词' placeholderClass='note-placeholder' maxlength={20} onInput={event => setVoiceReview({ ...voiceReview, correctionTo: String(event.detail.value) })} />
+            </View>
+            <View className='editor-actions voice-review-actions'>
+              <View className='editor-btn editor-btn--ghost' onClick={() => setVoiceReview(null)}>取消</View>
+              <View className='editor-btn editor-btn--ghost' onClick={() => {
+                const text = voiceReview.text
+                setVoiceReview(null)
+                void executeVoiceCommand(text)
+              }}>直接执行</View>
+              <View className='editor-btn' onClick={saveVoiceCorrectionAndExecute}>纠错并执行</View>
             </View>
           </View>
         </View>
@@ -2280,6 +2763,16 @@ export default function Index () {
                 <View className='settings-row' onClick={openReminderPanel}>
                   <Image className='settings-icon settings-icon--image' src={appIcons.reminder} mode='aspectFit' />
                   <Text className='settings-text'>提醒功能</Text>
+                  <Text className='settings-chevron'>›</Text>
+                </View>
+                <View className='settings-row' onClick={openSpeechVocabularyPanel}>
+                  <Image className='settings-icon settings-icon--image' src={appIcons.voice} mode='aspectFit' />
+                  <Text className='settings-text'>语音词库</Text>
+                  <Text className='settings-chevron'>›</Text>
+                </View>
+                <View className='settings-row' onClick={() => void openActivityLog()}>
+                  <Image className='settings-icon settings-icon--image' src={appIcons.family} mode='aspectFit' />
+                  <Text className='settings-text'>操作日志</Text>
                   <Text className='settings-chevron'>›</Text>
                 </View>
                 <View className='settings-row' onClick={openDataPanel}>

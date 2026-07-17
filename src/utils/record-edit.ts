@@ -12,7 +12,8 @@ export const recordTypeLabels: Record<RecordType, string> = {
   temperature: '体温',
   medicine: '吃药',
   vaccine: '疫苗',
-  illness: '生病'
+  illness: '生病',
+  growth: '成长'
 }
 
 export function parseEditId (value: unknown) {
@@ -39,7 +40,8 @@ export function routeForRecordEdit (record: BabyRecord) {
     temperature: '/pages/temperature/index',
     medicine: '/pages/medicine/index',
     vaccine: '/pages/vaccine/index',
-    illness: '/pages/illness/index'
+    illness: '/pages/illness/index',
+    growth: '/pages/growth/index'
   }
   return `${pathByType[record.type]}?${query}`
 }

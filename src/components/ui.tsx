@@ -154,6 +154,11 @@ export function DateTimeRow ({
 }) {
   const [date, setDate] = useState(optional ? '' : initialDate)
   const [time, setTime] = useState(optional ? '' : initialTime)
+  useEffect(() => {
+    if (optional) return
+    setDate(initialDate)
+    setTime(initialTime)
+  }, [initialDate, initialTime, optional])
   const empty = optional && (!date || !time)
   const currentDate = date || todayValue()
   const currentTime = time || currentTimeValue()
@@ -410,6 +415,12 @@ export function VoiceFab ({
 export function NoteCard ({ placeholder, initialValue = '', onChange }: { placeholder: string; initialValue?: string; onChange?: (value: string) => void }) {
   const [value, setValue] = useState(initialValue)
 
+  const clearValue = () => {
+    if (!value) return
+    setValue('')
+    onChange?.('')
+  }
+
   const handleVoiceComplete = (result: SpeechResult) => {
     if (result.success && result.result) {
       const next = value ? `${value}${result.result}` : result.result
@@ -433,6 +444,9 @@ export function NoteCard ({ placeholder, initialValue = '', onChange }: { placeh
       <Card className='note-card'>
         <View className='note-header'>
           <Text className='section-title'>备注</Text>
+          <View className={`note-clear ${value ? '' : 'note-clear--disabled'}`} onClick={clearValue}>
+            <Text>清空</Text>
+          </View>
         </View>
         <Textarea
           className='note-input'

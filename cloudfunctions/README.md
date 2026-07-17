@@ -9,9 +9,24 @@
 - `invites`
 - `records`
 - `record_dedupes`
+- `record_activities`
 - `reminder_settings`
 - `reminder_logs`
 - `user_preferences`
+
+为保证家庭记录稳定分页读取，请在 `records` 集合的“索引管理”中新建复合索引：
+
+| 字段 | 排序 |
+| --- | --- |
+| `familyId` | 升序 |
+| `createdAt` | 降序 |
+
+协作审计需要在 `record_activities` 集合中新建复合索引：
+
+| 字段 | 排序 |
+| --- | --- |
+| `familyId` | 升序 |
+| `createdAt` | 降序 |
 
 ## 需要部署的云函数
 
@@ -24,11 +39,17 @@
 
 ## 语音识别
 
-`speech-to-text` 会按科大讯飞、百度、腾讯云的顺序尝试识别。至少配置其中一家服务商的环境变量；未配置的服务商会被自动跳过。
+`speech-to-text` 会按科大讯飞、百度、腾讯云的顺序尝试识别。至少配置其中一家服务商的环境变量；未配置的服务商会被自动跳过。录音固定为 16k、16 位、单声道 WAV，上传时请选择“云端安装依赖”。
 
 - 科大讯飞：`XFYUN_APP_ID`、`XFYUN_API_KEY`、`XFYUN_SECRET_KEY`
 - 百度：`BAIDU_API_KEY`、`BAIDU_SECRET_KEY`
 - 腾讯云：`TENCENT_SECRET_ID`、`TENCENT_SECRET_KEY`
+
+可选环境变量：
+
+- `ASR_PROVIDER_ORDER`：逗号分隔的降级顺序，例如 `tencent,xfyun,baidu`。
+- `TENCENT_ENG_SERVICE_TYPE`：腾讯云识别引擎，例如已开通时可设置为 `16k_zh_medical`。
+- `XFYUN_PATCH_ID`：讯飞自训练语音听写模型 ID；设置后会自动使用对应的自训练接口与 `iat_patch` 域。
 
 请在真机测试录音。开发者工具生成的音频格式与移动端不同，客户端会直接提示改用真机。云函数日志会记录请求号、音频格式、大小、耗时和失败服务商，不记录音频内容，可据此排查配置或格式问题。
 
@@ -80,7 +101,7 @@
    }
    ```
 
-   微信开发者工具中可在云函数配置里添加触发器，也可以使用云开发控制台配置。云函数会按 `reminder_settings.times.feed` 和 `reminder_settings.times.medicine` 中用户保存的时间分别发送，并写入 `reminder_logs` 防止同一天同一类型同一时间重复发送。
+   微信开发者工具中可在云函数配置里添加触发器，也可以使用云开发控制台配置。云函数会按 `reminder_settings.times.feed` 和 `reminder_settings.times.medicine` 中用户保存的时间分别发送；语音创建的一次性提醒保存在 `oneTimeReminders`。所有提醒都会写入 `reminder_logs` 去重，避免重复发送。
 
 5. 测试体验版或开发版提醒时，给 `reminders` 云函数配置环境变量 `MINIPROGRAM_STATE=trial` 或 `MINIPROGRAM_STATE=developer`。正式发布时可删除该变量，或设置为 `formal`。环境与当前安装的小程序版本不一致时，微信不会向该版本发送消息。
 
@@ -92,7 +113,7 @@
 
 记录读取、轮询刷新和语音识别均通过云函数执行，云函数会用当前用户 `OPENID` 校验家庭成员身份。`records` 不再需要向小程序端开放读取权限；生产环境建议所有集合都保持客户端不可读写，仅允许云函数访问。
 
-`families`、`family_members`、`invites`、`record_dedupes`、`reminder_settings`、`reminder_logs`、`user_preferences` 可以保持客户端不可写，业务读写都走云函数。
+`families`、`family_members`、`invites`、`record_dedupes`、`record_activities`、`reminder_settings`、`reminder_logs`、`user_preferences` 可以保持客户端不可写，业务读写都走云函数。
 
 ## 上线前检查
 
@@ -100,6 +121,7 @@
 - 确认云环境 ID 与 `src/utils/cloud.ts` 中的 `cloudEnvId` 一致。
 - 真机打开小程序，先填写宝宝信息，确认 `families` 与 `family_members` 出现数据。
 - 保存一条记录，确认 `records` 出现数据，首页和报表页能刷新。
+- 确认 `records` 已创建 `(familyId: 升序, createdAt: 降序)` 复合索引，避免大量记录分页时漏读。
 - 两台设备用相同时间和内容同时保存同一条记录，确认 `records` 只保留一条，`record_dedupes` 会生成对应锁记录。
 - 开启提醒，确认 `reminder_settings` 出现当前用户设置。
 - 调整首页快捷操作顺序，确认 `user_preferences` 出现当前用户设置。

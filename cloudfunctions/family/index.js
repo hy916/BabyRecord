@@ -306,9 +306,11 @@ async function updateReminderSettings (event, openid) {
     familyId: event.familyId,
     openid,
     enabled: Boolean(settings.enabled),
+    dailyEnabled: settings.dailyEnabled === undefined ? Boolean(settings.enabled) : Boolean(settings.dailyEnabled),
     time: settings.time || '20:00',
     times: settings.times || {},
     items: settings.items || {},
+    oneTimeReminders: Array.isArray(settings.oneTimeReminders) ? settings.oneTimeReminders.slice(0, 50) : [],
     subscribeAccepted: Boolean(settings.subscribeAccepted),
     templateId: event.templateId || '',
     templateIds: event.templateIds || {},
@@ -326,6 +328,42 @@ async function updateReminderSettings (event, openid) {
 async function clearReminderSettings (event, openid) {
   await assertFamilyMember(event.familyId, openid)
   await removeCollectionItems(reminderSettings, reminderSettings.where({ familyId: event.familyId, openid }))
+  return { ok: true }
+}
+
+async function getReminderSettings (event, openid) {
+  await assertFamilyMember(event.familyId, openid)
+  const existed = await reminderSettings.where({ familyId: event.familyId, openid }).limit(1).get()
+  return { settings: existed.data[0] || null }
+}
+
+function normalizeCareData (careData) {
+  const data = careData && typeof careData === 'object' ? careData : {}
+  return {
+    medicinePlans: Array.isArray(data.medicinePlans) ? data.medicinePlans.slice(0, 100) : [],
+    growthRecords: Array.isArray(data.growthRecords) ? data.growthRecords.slice(0, 500) : []
+  }
+}
+
+async function getCareData (event, openid) {
+  await assertFamilyMember(event.familyId, openid)
+  const familyResult = await families.doc(event.familyId).get()
+  return { careData: normalizeCareData(familyResult.data.careData) }
+}
+
+async function saveCareData (event, openid) {
+  await assertFamilyMember(event.familyId, openid)
+  await families.doc(event.familyId).update({
+    data: { careData: normalizeCareData(event.careData), updatedAt: Date.now() }
+  })
+  return { ok: true }
+}
+
+async function clearCareData (event, openid) {
+  await assertFamilyMember(event.familyId, openid)
+  await families.doc(event.familyId).update({
+    data: { careData: normalizeCareData(), updatedAt: Date.now() }
+  })
   return { ok: true }
 }
 
@@ -377,6 +415,10 @@ exports.main = async (event) => {
   if (action === 'joinByFamilyCode') return { family: await joinByFamilyCode(event, OPENID) }
   if (action === 'updateReminderSettings') return updateReminderSettings(event, OPENID)
   if (action === 'clearReminderSettings') return clearReminderSettings(event, OPENID)
+  if (action === 'getReminderSettings') return getReminderSettings(event, OPENID)
+  if (action === 'getCareData') return getCareData(event, OPENID)
+  if (action === 'saveCareData') return saveCareData(event, OPENID)
+  if (action === 'clearCareData') return clearCareData(event, OPENID)
   if (action === 'saveQuickActionOrder') return saveQuickActionOrder(event, OPENID)
   if (action === 'getQuickActionOrder') return getQuickActionOrder(event, OPENID)
 

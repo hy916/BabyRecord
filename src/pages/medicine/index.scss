@@ -26,3 +26,62 @@
 .medicine-input--small {
   width: 172rpx;
 }
+
+.medicine-plan-row > View {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+}
+
+.medicine-plan-choice {
+  max-width: 340rpx;
+  color: #e33f90;
+  font-size: 28rpx;
+  font-weight: 700;
+}
+
+.medicine-plan-choice--empty {
+  color: #a6adb8;
+  font-weight: 500;
+}
+
+.medicine-progress {
+  min-height: 58rpx;
+  padding: 0 32rpx;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #fff6fa;
+  color: #bc4e7f;
+  font-size: 23rpx;
+}
+
+.medicine-progress--total {
+  border-top: 1rpx solid #f4dbe6;
+  background: #f8f5fb;
+  color: #725891;
+}
+
+.medicine-modal-mask { position: fixed; z-index: 30; inset: 0; display: flex; align-items: center; justify-content: center; }
+.medicine-modal-backdrop { position: absolute; inset: 0; background: rgba(28, 35, 45, .46); }
+.medicine-plan-manager,.medicine-plan-editor { position: relative; width: 640rpx; max-height: 78vh; padding: 30rpx; border-radius: 12rpx; box-sizing: border-box; display: flex; flex-direction: column; background: #fff; }
+.medicine-modal-title { display: block; margin-bottom: 24rpx; color: #2f3540; font-size: 32rpx; font-weight: 800; text-align: center; }
+.medicine-plan-list-row { min-height: 96rpx; padding: 16rpx 0; display: flex; align-items: center; justify-content: space-between; border-bottom: 1rpx solid #edf0f3; }
+.medicine-plan-list-title,.medicine-plan-list-meta { display: block; }
+.medicine-plan-list-title { color: #303845; font-size: 27rpx; font-weight: 700; }
+.medicine-plan-list-meta { margin-top: 6rpx; color: #89929e; font-size: 22rpx; }
+.medicine-plan-empty { display: block; padding: 56rpx 0; color: #98a1ad; font-size: 25rpx; text-align: center; }
+.medicine-plan-manager-scroll,.medicine-plan-editor-scroll { min-height: 0; flex: 1; max-height: 860rpx; }
+.medicine-plan-editor-input { width: 100%; height: 78rpx; margin-bottom: 14rpx; padding: 0 18rpx; border-radius: 8rpx; box-sizing: border-box; background: #f7f8fa; color: #303845; font-size: 26rpx; }
+.medicine-plan-editor-dose { margin-bottom: 14rpx; display: flex; align-items: center; gap: 14rpx; }
+.medicine-plan-editor-dose .medicine-plan-editor-input { margin-bottom: 0; }
+.medicine-plan-editor-input--dose { flex: 1; min-width: 0; }
+.medicine-plan-field { min-height: 78rpx; margin-bottom: 14rpx; padding: 0 18rpx; border-radius: 8rpx; display: flex; align-items: center; justify-content: space-between; box-sizing: border-box; background: #f7f8fa; color: #4b5563; font-size: 25rpx; }
+.medicine-plan-picker { min-width: 150rpx; display: flex; align-items: center; justify-content: flex-end; gap: 10rpx; color: #e33f90; font-size: 26rpx; font-weight: 700; }
+.medicine-plan-inline-input { display: flex; align-items: center; gap: 10rpx; color: #65707e; }
+.medicine-plan-inline-input input { width: 112rpx; height: 56rpx; padding: 0 12rpx; border-radius: 8rpx; box-sizing: border-box; background: #fff; color: #e33f90; font-size: 26rpx; text-align: center; }
+.medicine-plan-help { display: block; margin: -2rpx 0 16rpx; color: #8d788d; font-size: 23rpx; line-height: 34rpx; }
+.medicine-modal-actions { margin-top: 26rpx; display: flex; gap: 14rpx; }
+.medicine-modal-btn { height: 76rpx; flex: 1; border-radius: 8rpx; display: flex; align-items: center; justify-content: center; background: #f75b9c; color: #fff; font-size: 27rpx; font-weight: 800; }
+.medicine-modal-btn--ghost { background: #f3f4f6; color: #697380; }
+.medicine-modal-btn--danger { background: #fff0f2; color: #d95a6c; }

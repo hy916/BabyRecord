@@ -1,6 +1,7 @@
 const cloud = require('wx-server-sdk')
 const axios = require('axios')
 const crypto = require('crypto')
+const WebSocket = require('ws')
 
 cloud.init({
   env: cloud.DYNAMIC_CURRENT_ENV
@@ -88,14 +89,30 @@ function getAudioInfo(audioBase64) {
   }
 }
 
-async function getXfyunAccessToken(apiKey, secretKey) {
-  const timestamp = Date.now()
-  const stringToSign = `host:iat-api.xfyun.cn\ndate:${new Date(timestamp).toUTCString()}\nGET /v2/iat HTTP/1.1`
+function assertSupportedAudio (audioInfo) {
+  if (!audioInfo.buffer.length) throw new Error('音频数据为空')
+  if (audioInfo.buffer.length > 3 * 1024 * 1024) throw new Error('音频文件超过 3MB 限制')
+  if (audioInfo.channels !== 1) throw new Error('仅支持单声道录音')
+  if (audioInfo.sampleRate !== 8000 && audioInfo.sampleRate !== 16000) throw new Error(`不支持的采样率: ${audioInfo.sampleRate}`)
+  if (audioInfo.bitsPerSample !== 16) throw new Error('仅支持 16 位录音')
+}
+
+function getXfyunAuthUrl (apiKey, secretKey) {
+  const usePatchModel = Boolean(env.XFYUN_PATCH_ID)
+  const host = usePatchModel ? 'ws-api-hu.xfyun.cn' : 'iat-api.xfyun.cn'
+  const date = new Date().toUTCString()
+  const stringToSign = `host: ${host}\ndate: ${date}\nGET /v2/iat HTTP/1.1`
   const hmac = crypto.createHmac('sha256', secretKey)
   hmac.update(stringToSign)
   const signature = hmac.digest('base64')
-  const authorization = `api_key="${apiKey}", algorithm="hmac-sha256", headers="host date request-line", signature="${signature}"`
-  return { authorization, timestamp }
+  const authorization = Buffer.from(`api_key="${apiKey}", algorithm="hmac-sha256", headers="host date request-line", signature="${signature}"`).toString('base64')
+  const query = new URLSearchParams({ authorization, date, host })
+  return {
+    url: `wss://${host}/v2/iat?${query.toString()}`,
+    business: usePatchModel
+      ? { language: 'zh_cn', domain: 'iat_patch', accent: 'mandarin', vad_eos: 10000, patch_id: env.XFYUN_PATCH_ID }
+      : { language: 'zh_cn', domain: 'iat', accent: 'mandarin', vad_eos: 10000 }
+  }
 }
 
 async function recognizeXfyun(audioBase64) {
@@ -107,47 +124,72 @@ async function recognizeXfyun(audioBase64) {
     throw new Error('科大讯飞配置未完成')
   }
 
-  const { authorization, timestamp } = await getXfyunAccessToken(apiKey, secretKey)
   const audioInfo = getAudioInfo(audioBase64)
-  const url = 'https://iat-api.xfyun.cn/v2/iat'
+  assertSupportedAudio(audioInfo)
+  const pcm = Buffer.from(audioInfo.pcmBase64, 'base64')
+  if (!pcm.length) throw new Error('音频 PCM 数据为空')
+  const { url, business } = getXfyunAuthUrl(apiKey, secretKey)
 
-  const body = {
-    common: { app_id: appId },
-    business: {
-      language: 'zh_cn',
-      domain: 'iat',
-      accent: 'mandarin',
-      vad_eos: 10000
-    },
-    data: {
-      status: 2,
-      format: `audio/L16;rate=${audioInfo.sampleRate}`,
-      encoding: 'raw',
-      audio: audioInfo.pcmBase64
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url)
+    const frameSize = 1280
+    let offset = 0
+    let transcript = ''
+    let completed = false
+    const timeout = setTimeout(() => finish(new Error('科大讯飞识别超时')), 70000)
+
+    const finish = (error, value = '') => {
+      if (completed) return
+      completed = true
+      clearTimeout(timeout)
+      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close()
+      if (error) reject(error)
+      else if (!value.trim()) reject(new Error('科大讯飞识别结果为空'))
+      else resolve(value.trim())
     }
-  }
 
-  let result
-  try {
-    result = await axios.post(url, body, {
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: authorization,
-        Date: new Date(timestamp).toUTCString(),
-        Host: 'iat-api.xfyun.cn'
+    const sendFrame = () => {
+      if (completed || socket.readyState !== WebSocket.OPEN) return
+      const start = offset
+      const chunk = pcm.subarray(offset, offset + frameSize)
+      offset += chunk.length
+      const status = offset >= pcm.length ? 2 : start === 0 ? 0 : 1
+      const payload = {
+        data: {
+          status,
+          format: `audio/L16;rate=${audioInfo.sampleRate}`,
+          encoding: 'raw',
+          audio: chunk.toString('base64')
+        }
+      }
+      if (start === 0) {
+        payload.common = { app_id: appId }
+        payload.business = business
+      }
+      socket.send(JSON.stringify(payload))
+      if (offset < pcm.length) setTimeout(sendFrame, 40)
+    }
+
+    socket.on('open', sendFrame)
+    socket.on('message', raw => {
+      try {
+        const data = JSON.parse(String(raw))
+        if (data.code !== 0) {
+          finish(new Error(`科大讯飞识别失败: ${data.message || data.code}`))
+          return
+        }
+        const words = data.data?.result?.ws || []
+        transcript += words.map(item => item.cw?.map(candidate => candidate.w).join('') || '').join('')
+        if (data.data?.status === 2) finish(null, transcript)
+      } catch (error) {
+        finish(new Error(`科大讯飞返回解析失败: ${error.message}`))
       }
     })
-  } catch (error) {
-    const detail = error.response?.data?.message || error.response?.data?.desc || error.message
-    throw new Error(`科大讯飞请求失败: ${detail}`)
-  }
-
-  const data = result.data
-  if (data.code !== 0) {
-    throw new Error(`科大讯飞识别失败: ${data.message}`)
-  }
-
-  return data.data.result.ws.map(w => w.cw.map(c => c.w).join('')).join('')
+    socket.on('error', error => finish(new Error(`科大讯飞连接失败: ${error.message}`)))
+    socket.on('close', () => {
+      if (!completed) finish(new Error('科大讯飞连接意外关闭'))
+    })
+  })
 }
 
 async function getBaiduAccessToken(apiKey, secretKey) {
@@ -173,6 +215,7 @@ async function recognizeBaidu(audioBase64) {
   const token = await getBaiduAccessToken(apiKey, secretKey)
   const url = 'https://vop.baidu.com/server_api'
   const audioInfo = getAudioInfo(audioBase64)
+  assertSupportedAudio(audioInfo)
   const format = audioInfo.format === 'wav' ? 'wav' : 'pcm'
   const speech = format === 'wav' ? audioInfo.audioBase64 : audioInfo.pcmBase64
   const len = format === 'wav' ? audioInfo.buffer.length : Buffer.from(audioInfo.pcmBase64, 'base64').length
@@ -222,13 +265,14 @@ async function recognizeTencent(audioBase64) {
     })
 
     const audioInfo = getAudioInfo(audioBase64)
+    assertSupportedAudio(audioInfo)
     const voiceFormat = audioInfo.format === 'wav' ? 'wav' : 'pcm'
     const data = voiceFormat === 'wav' ? audioInfo.audioBase64 : audioInfo.pcmBase64
     const dataLen = voiceFormat === 'wav' ? audioInfo.buffer.length : Buffer.from(audioInfo.pcmBase64, 'base64').length
     const params = {
       ProjectId: 0,
       SubServiceType: 2,
-      EngSerViceType: audioInfo.sampleRate >= 16000 ? '16k_zh' : '8k_zh',
+      EngSerViceType: env.TENCENT_ENG_SERVICE_TYPE || (audioInfo.sampleRate >= 16000 ? '16k_zh' : '8k_zh'),
       SourceType: 1,
       VoiceFormat: voiceFormat,
       UsrAudioKey: `baby-record-${Date.now()}`,
@@ -248,26 +292,19 @@ async function recognizeTencent(audioBase64) {
 
 async function recognizeWithFallback(audioBase64) {
   const errors = []
+  const recognizers = { xfyun: recognizeXfyun, baidu: recognizeBaidu, tencent: recognizeTencent }
+  const configuredOrder = String(env.ASR_PROVIDER_ORDER || 'xfyun,baidu,tencent')
+    .split(',')
+    .map(item => item.trim().toLowerCase())
+    .filter((provider, index, values) => provider in recognizers && values.indexOf(provider) === index)
 
-  try {
-    const result = await recognizeXfyun(audioBase64)
-    return { success: true, result, provider: 'xfyun' }
-  } catch (e) {
-    errors.push({ provider: 'xfyun', error: e.message })
-  }
-
-  try {
-    const result = await recognizeBaidu(audioBase64)
-    return { success: true, result, provider: 'baidu' }
-  } catch (e) {
-    errors.push({ provider: 'baidu', error: e.message })
-  }
-
-  try {
-    const result = await recognizeTencent(audioBase64)
-    return { success: true, result, provider: 'tencent' }
-  } catch (e) {
-    errors.push({ provider: 'tencent', error: e.message })
+  for (const provider of configuredOrder) {
+    try {
+      const result = await recognizers[provider](audioBase64)
+      return { success: true, result, provider }
+    } catch (e) {
+      errors.push({ provider, error: e.message })
+    }
   }
 
   return { success: false, errors }

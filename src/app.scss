@@ -344,6 +344,17 @@ textarea {
   justify-content: space-between;
 }
 
+.note-clear {
+  color: #ef5c90;
+  font-size: 26rpx;
+  line-height: 40rpx;
+  padding: 8rpx 0 8rpx 24rpx;
+}
+
+.note-clear--disabled {
+  color: #c8ccd4;
+}
+
 .voice-loading-mask {
   position: fixed;
   z-index: 100;
@@ -463,6 +474,7 @@ textarea {
   right: 50%;
   bottom: calc(100% + 18rpx);
   min-width: 260rpx;
+  max-width: 500rpx;
   padding: 20rpx 24rpx;
   border-radius: 14rpx;
   background: #fff;
@@ -473,7 +485,8 @@ textarea {
   line-height: 34rpx;
   pointer-events: none;
   transform: translateX(50%);
-  white-space: nowrap;
+  text-align: center;
+  white-space: normal;
   animation: voice-hint-in 0.24s ease-out both;
 }
 

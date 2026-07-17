@@ -4,6 +4,7 @@ import Taro, { useRouter } from '@tarojs/taro'
 import { Card, DateTimeRow, NoteCard, PageShell, SelectRow } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
+import { useAppShare } from '../../utils/app-share'
 import { dateTimeFromVoiceParams } from '../../utils/voice-date-time'
 import './index.scss'
 
@@ -12,6 +13,7 @@ const severities = ['轻微', '一般', '明显']
 const temperatures = ['未测量', '37.5°C', '38.0°C', '38.5°C', '39.0°C', '39.5°C']
 
 export default function IllnessPage () {
+  useAppShare()
   const router = useRouter()
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'illness')
