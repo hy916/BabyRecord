@@ -8,10 +8,12 @@ const db = cloud.database()
 
 const families = db.collection('families')
 const members = db.collection('family_members')
+const records = db.collection('records')
 const invites = db.collection('invites')
 const reminderSettings = db.collection('reminder_settings')
 const userPreferences = db.collection('user_preferences')
 const pageSize = 100
+const familyBindingLimitError = '一个微信账号只能创建或加入一个家庭'
 
 function randomToken () {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
@@ -49,16 +51,60 @@ async function assertFamilyMember (familyId, openid) {
   }
 }
 
+async function assertSingleFamilyBinding (openid, familyId = '') {
+  const result = await members.where({ openid }).limit(pageSize).get()
+  const otherFamily = result.data.find(member => member.familyId && member.familyId !== familyId)
+  if (otherFamily) throw new Error(familyBindingLimitError)
+  return result.data.find(member => member.familyId === familyId) || null
+}
+
+async function familyHasRecords (familyId) {
+  const result = await records.where({ familyId }).limit(1).get().catch(() => null)
+  return Boolean(result?.data?.length)
+}
+
+async function findRecoverableFamilyId (openid, excludedFamilyId = '') {
+  const result = await members.where({ openid }).limit(pageSize).get()
+  const memberships = result.data
+    .filter(member => member.familyId)
+    .sort((first, second) => Number(second.joinedAt || 0) - Number(first.joinedAt || 0))
+  const candidates = []
+
+  for (const membership of memberships) {
+    if (membership.familyId === excludedFamilyId) continue
+    const family = await families.doc(membership.familyId).get().catch(() => null)
+    if (family?.data) {
+      candidates.push({
+        familyId: membership.familyId,
+        joinedAt: Number(membership.joinedAt || 0),
+        hasRecords: await familyHasRecords(membership.familyId),
+        hasProfile: Boolean(family.data.babyName || hasBabyProfile(family.data.babyInfo))
+      })
+    }
+  }
+  candidates.sort((first, second) => Number(second.hasRecords) - Number(first.hasRecords) || Number(second.hasProfile) - Number(first.hasProfile) || second.joinedAt - first.joinedAt)
+  return candidates[0]?.familyId || ''
+}
+
 function displayMemberName (member, viewerOpenid) {
   if (member.openid === viewerOpenid) return '我'
   // 旧版本将所有成员名称都写成“我”，在读取时按身份回退，避免历史家庭继续显示错误名称。
   return member.name && member.name !== '我' ? member.name : member.role || '家人'
 }
 
+async function fetchAllCollectionItems (query) {
+  const data = []
+  while (true) {
+    const result = await query.skip(data.length).limit(pageSize).get()
+    data.push(...result.data)
+    if (result.data.length < pageSize) return data
+  }
+}
+
 async function buildFamily (familyId, openid) {
   const familyResult = await families.doc(familyId).get()
-  const memberResult = await members.where({ familyId }).get()
   const family = familyResult.data
+  const familyMembers = await fetchAllCollectionItems(members.where({ familyId }))
   // 老家庭可能没有 familyCode，自动补上
   if (!family.familyCode) {
     const familyCode = await generateUniqueFamilyCode()
@@ -68,7 +114,7 @@ async function buildFamily (familyId, openid) {
   return {
     ...family,
     id: family._id,
-    members: memberResult.data.map(member => ({
+    members: familyMembers.map(member => ({
       id: member._id,
       name: displayMemberName(member, openid),
       role: member.role || '家人',
@@ -92,6 +138,7 @@ async function removeCollectionItems (collection, query) {
 }
 
 async function createFamily (openid, babyName, babyInfo = {}) {
+  await assertSingleFamilyBinding(openid)
   const now = Date.now()
   const familyCode = await generateUniqueFamilyCode()
   const familyResult = await families.add({
@@ -130,11 +177,19 @@ function mergeBabyProfile (current, incoming) {
   }, { ...(current || {}) })
 }
 
+async function isEmptyFamily (family) {
+  return !family.babyName && !hasBabyProfile(family.babyInfo) && !(await familyHasRecords(family._id))
+}
+
 async function ensureFamily (event, openid) {
   const familyId = event.familyId
   if (familyId && await isFamilyMember(familyId, openid)) {
     const familyResult = await families.doc(familyId).get()
     const family = familyResult.data
+    const recoverableFamilyId = await isEmptyFamily(family)
+      ? await findRecoverableFamilyId(openid, familyId)
+      : ''
+    if (recoverableFamilyId) return buildFamily(recoverableFamilyId, openid)
     if (family.ownerOpenid === openid && event.babyName) {
       await families.doc(familyId).update({
         data: {
@@ -150,7 +205,18 @@ async function ensureFamily (event, openid) {
     const familyResult = await families.doc(familyId).get().catch(() => null)
     if (familyResult?.data) throw new Error('你已被移出该家庭')
   }
+
+  // Fresh installs only have a locally generated placeholder ID. Recover the
+  // user's most recent valid membership before creating a new empty family.
+  const recoverableFamilyId = await findRecoverableFamilyId(openid)
+  if (recoverableFamilyId) return buildFamily(recoverableFamilyId, openid)
+
   return createFamily(openid, event.babyName, event.babyInfo)
+}
+
+async function restoreFamily (openid) {
+  const recoverableFamilyId = await findRecoverableFamilyId(openid)
+  return recoverableFamilyId ? buildFamily(recoverableFamilyId, openid) : null
 }
 
 async function updateBaby (event, openid) {
@@ -241,8 +307,8 @@ async function joinFamily (event, openid) {
     throw new Error('邀请已失效')
   }
 
-  const existed = await members.where({ familyId, openid }).limit(1).get()
-  if (existed.data.length === 0) {
+  const existed = await assertSingleFamilyBinding(openid, familyId)
+  if (!existed) {
     await members.add({
       data: {
         familyId,
@@ -281,8 +347,8 @@ async function joinByFamilyCode (event, openid) {
   const familyId = family._id
   const role = event.role || '家人'
 
-  const existed = await members.where({ familyId, openid }).limit(1).get()
-  if (existed.data.length === 0) {
+  const existed = await assertSingleFamilyBinding(openid, familyId)
+  if (!existed) {
     await members.add({
       data: {
         familyId,
@@ -407,6 +473,7 @@ exports.main = async (event) => {
 
   const action = event.action
   if (action === 'ensureFamily') return { family: await ensureFamily(event, OPENID) }
+  if (action === 'restoreFamily') return { family: await restoreFamily(OPENID) }
   if (action === 'updateBaby') return { family: await updateBaby(event, OPENID) }
   if (action === 'updateMyRole') return { family: await updateMyRole(event, OPENID) }
   if (action === 'removeFamilyMember') return { family: await removeFamilyMember(event, OPENID) }

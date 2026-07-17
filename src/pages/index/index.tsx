@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Image, Input, Picker, ScrollView, Switch, Text, Textarea, View } from '@tarojs/components'
 import Taro, { useDidShow, useLoad, useShareAppMessage, useShareTimeline } from '@tarojs/taro'
 import { babyStorageKey, isBabyInfoComplete } from '../../utils/baby'
-import { cacheFamily, createFamilyInvite, ensureCloudFamily, familyStorageKey, fetchCloudQuickActionConfig, joinFamilyByCode, joinFamilyByInvite, removeCloudFamilyMember, syncQuickActionConfigToCloud, updateCloudFamilyBaby, updateCloudFamilyMemberRole, type FamilyBabyInfo, type FamilyInfo } from '../../utils/family'
+import { cacheFamily, createFamilyInvite, ensureCloudFamily, familyStorageKey, fetchCloudQuickActionConfig, joinFamilyByCode, joinFamilyByInvite, removeCloudFamilyMember, restoreCloudFamily, syncQuickActionConfigToCloud, updateCloudFamilyMemberRole, type FamilyBabyInfo, type FamilyInfo } from '../../utils/family'
 import { appIcons, iconForRecordType, recordIcons, recordIconVisualScale } from '../../utils/icons'
 import { lastMutatedRecordStorageKey, routeForRecordEdit } from '../../utils/record-edit'
 import { ReminderSettings, clearCloudReminderSettings, createDefaultReminderSettings, fetchReminderSettingsFromCloud, getReminderSettings, normalizeReminderSettings, reminderStorageKey, requestReminderSubscription, saveReminderSettings, scheduleOneTimeReminder, syncReminderSettingsToCloud, type OneTimeReminder } from '../../utils/reminder'
@@ -516,6 +516,12 @@ function normalizeImportedFamily (value: unknown, babyName: string): FamilyInfo 
   }
 }
 
+function familyJoinErrorMessage (error: unknown, fallback: string) {
+  return String(error).includes('一个微信账号只能创建或加入一个家庭')
+    ? '当前微信已绑定一个家庭，不能再创建或加入其他家庭。'
+    : fallback
+}
+
 function displayFamilyMemberName (member: FamilyInfo['members'][number]) {
   if (member.isSelf) return '我'
   return member.name && member.name !== '我' ? member.name : member.role || '家人'
@@ -673,8 +679,27 @@ export default function Index () {
       .then(cloudFamily => {
         if (familySyncVersionRef.current !== syncVersion) return
         if (!cloudFamily) return
+
+        const recoveredExistingFamily = cloudFamily.id !== targetFamily.id && Boolean(
+          cloudFamily.babyName || Object.values(cloudFamily.babyInfo || {}).some(Boolean)
+        )
         saveFamily(cloudFamily)
         setFamilyCloudReady(true)
+        if (recoveredExistingFamily) {
+          const selfMember = cloudFamily.members.find(member => member.isSelf)
+          const restoredBaby = normalizeImportedBaby({
+            ...cloudFamily.babyInfo,
+            name: cloudFamily.babyInfo?.name || cloudFamily.babyName
+          })
+          const nextBaby = {
+            ...restoredBaby,
+            caregiverRole: selfMember?.role || restoredBaby.caregiverRole
+          }
+          setBaby(nextBaby)
+          setDraft(nextBaby)
+          Taro.setStorageSync(babyStorageKey, nextBaby)
+          setShowEditor(false)
+        }
       })
       .catch(error => {
         if (String(error).includes('你已被移出该家庭')) clearRemovedFamilyData()
@@ -748,7 +773,20 @@ export default function Index () {
     familySyncVersionRef.current += 1
     setFamilyCloudReady(false)
 
-    const joinedFamily = await joinFamilyByInvite(token, inviteFamilyId, role, invitedBabyName)
+    const hadCloudFamily = familyCloudReady && Boolean(family.id)
+    let joinedFamily: FamilyInfo | null = null
+    try {
+      joinedFamily = await joinFamilyByInvite(token, inviteFamilyId, role, invitedBabyName)
+    } catch (error) {
+      setFamilyCloudReady(hadCloudFamily)
+      Taro.showModal({
+        title: '加入家庭失败',
+        content: familyJoinErrorMessage(error, '暂时无法确认你的家庭访问权限，请稍后重新打开邀请链接。'),
+        showCancel: false,
+        confirmColor: '#f75b9c'
+      })
+      return
+    }
     if (!joinedFamily) {
       Taro.showModal({
         title: '加入家庭失败',
@@ -812,7 +850,19 @@ export default function Index () {
     }
     if (!hasFamilyInvite && !hasFamilyCodeJoin) {
       const savedBaby = normalizeImportedBaby(saved)
-      ensureFamily(savedBaby.name || baby.name, isBabyInfoComplete(savedBaby) ? toFamilyBabyInfo(savedBaby) : undefined)
+      if (isBabyInfoComplete(savedBaby)) {
+        ensureFamily(savedBaby.name || baby.name, toFamilyBabyInfo(savedBaby))
+      } else {
+        void restoreCloudFamily().then(cloudFamily => {
+          if (!cloudFamily) return
+          applyJoinedFamily(cloudFamily)
+          const restoredBaby = normalizeImportedBaby({
+            ...cloudFamily.babyInfo,
+            name: cloudFamily.babyInfo?.name || cloudFamily.babyName
+          })
+          if (isBabyInfoComplete(restoredBaby)) setShowEditor(false)
+        })
+      }
     }
     const savedReminder = normalizeReminderSettings(Taro.getStorageSync<Partial<ReminderSettings>>(reminderStorageKey))
     setReminderSettings(savedReminder)
@@ -844,10 +894,10 @@ export default function Index () {
             applyJoinedFamily(joined, '', role)
             Taro.showToast({ title: '已加入家庭记录', icon: 'success' })
           }
-        } catch {
+        } catch (error) {
           Taro.showModal({
             title: '加入失败',
-            content: '家庭号不存在或已失效，请确认后重试。',
+            content: familyJoinErrorMessage(error, '家庭号不存在或已失效，请确认后重试。'),
             showCancel: false,
             confirmColor: '#f75b9c'
           })
@@ -950,12 +1000,13 @@ export default function Index () {
       members: family.members.map(member => member.isSelf ? { ...member, role: next.caregiverRole } : member)
     }
     saveFamily(nextFamily)
-    void updateCloudFamilyBaby(nextFamily.id, next.name, toFamilyBabyInfo(next)).then(cloudFamily => {
-      if (cloudFamily) saveFamily(cloudFamily)
-    })
-    void updateCloudFamilyMemberRole(nextFamily.id, next.caregiverRole).then(cloudFamily => {
-      if (cloudFamily) saveFamily(cloudFamily)
-    })
+    void (async () => {
+      const cloudFamily = await ensureCloudFamily(nextFamily, next.name, toFamilyBabyInfo(next))
+      if (!cloudFamily) return
+      const roleFamily = await updateCloudFamilyMemberRole(cloudFamily.id, next.caregiverRole)
+      saveFamily(roleFamily || cloudFamily)
+      setFamilyCloudReady(true)
+    })()
     setShowEditor(false)
     Taro.showToast({ title: '宝宝信息已保存', icon: 'success' })
   }
@@ -1044,6 +1095,12 @@ export default function Index () {
   }
 
   const openFamilyPanel = () => {
+    if (!familyCloudReady && !isBabyInfoComplete(baby)) {
+      setFamilyTab(1)
+      setShowEditor(false)
+      setShowFamilyPanel(true)
+      return
+    }
     const nextFamily = ensureFamily(baby.name)
     setShowEditor(false)
     setShowFamilyPanel(true)
@@ -1594,6 +1651,7 @@ export default function Index () {
         }
         const code = match[1]
         const role = familyRoles[joinRoleIndex] || '其他家人'
+        const hadCloudFamily = familyCloudReady && Boolean(family.id)
         familySyncVersionRef.current += 1
         setFamilyCloudReady(false)
         Taro.showLoading({ title: '正在加入…' })
@@ -1604,11 +1662,12 @@ export default function Index () {
             Taro.hideLoading()
             Taro.showToast({ title: '已加入家庭记录', icon: 'success' })
           }
-        } catch {
+        } catch (error) {
           Taro.hideLoading()
+          setFamilyCloudReady(hadCloudFamily)
           Taro.showModal({
             title: '加入失败',
-            content: '家庭号不存在或已失效，请确认后重试。',
+            content: familyJoinErrorMessage(error, '家庭号不存在或已失效，请确认后重试。'),
             showCancel: false,
             confirmColor: '#f75b9c'
           })
@@ -1625,6 +1684,7 @@ export default function Index () {
       return
     }
     const role = familyRoles[joinRoleIndex] || '其他家人'
+    const hadCloudFamily = familyCloudReady && Boolean(family.id)
     familySyncVersionRef.current += 1
     setFamilyCloudReady(false)
     Taro.showLoading({ title: '正在加入…' })
@@ -1637,11 +1697,12 @@ export default function Index () {
         setShowFamilyPanel(false)
         setJoinFamilyCode('')
       }
-    } catch {
+    } catch (error) {
       Taro.hideLoading()
+      setFamilyCloudReady(hadCloudFamily)
       Taro.showModal({
         title: '加入失败',
-        content: '家庭号不存在或已失效，请确认后重试。',
+        content: familyJoinErrorMessage(error, '家庭号不存在或已失效，请确认后重试。'),
         showCancel: false,
         confirmColor: '#f75b9c'
       })
@@ -1873,6 +1934,9 @@ export default function Index () {
     .filter(item => item.scheduledAt > Date.now() - 7 * 24 * 60 * 60 * 1000)
     .sort((first, second) => first.scheduledAt - second.scheduledAt)
   const activityItems = recordActivities
+  const familyPanelTabs = (familyCloudReady || isBabyInfoComplete(baby))
+    ? [{ label: '邀请家人', id: 0 }, { label: '扫一扫加入', id: 1 }, { label: '输入家庭号', id: 2 }]
+    : [{ label: '扫一扫加入', id: 1 }, { label: '输入家庭号', id: 2 }]
 
   return (
     <View className='home-page'>
@@ -2349,13 +2413,13 @@ export default function Index () {
             <Text className='editor-title'>家庭记录</Text>
 
             <View className='family-tabs'>
-              {['邀请家人', '扫一扫加入', '输入家庭号'].map((label, idx) => (
+              {familyPanelTabs.map(tab => (
                 <View
-                  key={label}
-                  className={`family-tab ${familyTab === idx ? 'family-tab--active' : ''}`}
-                  onClick={() => setFamilyTab(idx)}
+                  key={tab.label}
+                  className={`family-tab ${familyTab === tab.id ? 'family-tab--active' : ''}`}
+                  onClick={() => setFamilyTab(tab.id)}
                 >
-                  <Text className='family-tab-text'>{label}</Text>
+                  <Text className='family-tab-text'>{tab.label}</Text>
                 </View>
               ))}
             </View>

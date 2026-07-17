@@ -31,7 +31,7 @@ type CloudFamily = Omit<FamilyInfo, 'id'> & {
 }
 
 type FamilyResponse = {
-  family: CloudFamily
+  family: CloudFamily | null
 }
 
 type InviteResponse = {
@@ -78,12 +78,28 @@ export async function ensureCloudFamily (family: FamilyInfo, babyName: string, b
       babyName,
       babyInfo
     })
+    if (!response.family) return null
     const next = normalizeFamily(response.family)
     cacheFamily(next)
     return next
   } catch (error) {
     if (String(error).includes('你已被移出该家庭')) throw error
     console.warn('初始化云端家庭失败，暂不启用云端同步', error)
+    return null
+  }
+}
+
+export async function restoreCloudFamily () {
+  if (!initCloud()) return null
+
+  try {
+    const response = await callCloudFunction<FamilyResponse>('family', { action: 'restoreFamily' })
+    if (!response.family) return null
+    const next = normalizeFamily(response.family)
+    cacheFamily(next)
+    return next
+  } catch (error) {
+    console.warn('恢复云端家庭失败', error)
     return null
   }
 }
@@ -98,6 +114,7 @@ export async function updateCloudFamilyBaby (familyId: string, babyName: string,
       babyName,
       babyInfo
     })
+    if (!response.family) return null
     const next = normalizeFamily(response.family)
     cacheFamily(next)
     return next
@@ -116,6 +133,7 @@ export async function updateCloudFamilyMemberRole (familyId: string, role: strin
       familyId,
       role
     })
+    if (!response.family) return null
     const next = normalizeFamily(response.family)
     cacheFamily(next)
     return next
@@ -133,6 +151,7 @@ export async function removeCloudFamilyMember (familyId: string, memberId: strin
     familyId,
     memberId
   })
+  if (!response.family) return null
   const next = normalizeFamily(response.family)
   cacheFamily(next)
   return next
@@ -164,12 +183,13 @@ export async function joinFamilyByInvite (token: string, fallbackFamilyId: strin
       role: fallbackRole,
       babyName: fallbackBabyName
     })
+    if (!response.family) return null
     const next = normalizeFamily(response.family)
     cacheFamily(next)
     return next
   } catch (error) {
     console.warn('加入云端家庭失败', error)
-    return null
+    throw error
   }
 }
 
@@ -183,6 +203,7 @@ export async function joinFamilyByCode (familyCode: string, role: string = '家�
       role,
       babyName
     })
+    if (!response.family) return null
     const next = normalizeFamily(response.family)
     cacheFamily(next)
     return next
