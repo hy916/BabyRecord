@@ -27,6 +27,60 @@ class SpeechManager {
   private state: SpeechState = 'idle'
   private onStateChange?: (state: SpeechState) => void
   private recordingStartedAt = 0
+  private pendingStart?: { resolve: () => void, reject: (error: Error) => void }
+  private pendingStop?: (result: SpeechResult) => void
+  private cancelRequested = false
+
+  constructor () {
+    this.recorderManager.onStart(() => {
+      const pending = this.pendingStart
+      this.pendingStart = undefined
+      pending?.resolve()
+    })
+    this.recorderManager.onError((err) => {
+      const error = new Error(`录音失败: ${err.errMsg || '未知错误'}`)
+      const pendingStart = this.pendingStart
+      const pendingStop = this.pendingStop
+      this.pendingStart = undefined
+      this.pendingStop = undefined
+      this.cancelRequested = false
+      this.setState('idle')
+      pendingStart?.reject(error)
+      pendingStop?.({ success: false, error: error.message })
+    })
+    this.recorderManager.onStop((res) => {
+      const resolve = this.pendingStop
+      this.pendingStop = undefined
+      if (this.cancelRequested) {
+        this.cancelRequested = false
+        resolve?.({ success: false, cancelled: true, error: '录音已取消' })
+        return
+      }
+      if (!resolve) {
+        this.setState('idle')
+        return
+      }
+
+      const duration = typeof res.duration === 'number'
+        ? res.duration
+        : Date.now() - this.recordingStartedAt
+      if (duration < minRecordingDurationMs) {
+        this.setState('idle')
+        resolve({ success: false, cancelled: true, error: '录音时间过短，已取消' })
+        return
+      }
+
+      void this.processAudio(res.tempFilePath)
+        .then(result => {
+          this.setState('idle')
+          resolve(result)
+        })
+        .catch(error => {
+          this.setState('idle')
+          resolve({ success: false, error: error.message || '语音识别失败' })
+        })
+    })
+  }
 
   setState(state: SpeechState) {
     this.state = state
@@ -62,24 +116,22 @@ class SpeechManager {
       }
 
       this.recordingStartedAt = Date.now()
+      this.cancelRequested = false
       this.setState('recording')
-
-      this.recorderManager.start({
-        duration: 60000,
-        sampleRate: 16000,
-        numberOfChannels: 1,
-        encodeBitRate: 48000,
-        format: 'wav'
-      })
-
-      this.recorderManager.onStart(() => {
-        resolve()
-      })
-
-      this.recorderManager.onError((err) => {
+      this.pendingStart = { resolve, reject }
+      try {
+        this.recorderManager.start({
+          duration: 30000,
+          sampleRate: 16000,
+          numberOfChannels: 1,
+          encodeBitRate: 48000,
+          format: 'wav'
+        })
+      } catch (error) {
+        this.pendingStart = undefined
         this.setState('idle')
-        reject(new Error(`录音失败: ${err.errMsg || '未知错误'}`))
-      })
+        reject(error instanceof Error ? error : new Error('录音启动失败'))
+      }
     })
   }
 
@@ -91,35 +143,23 @@ class SpeechManager {
       }
 
       this.setState('processing')
-
-      this.recorderManager.onStop((res) => {
-        const duration = typeof res.duration === 'number'
-          ? res.duration
-          : Date.now() - this.recordingStartedAt
-        if (duration < minRecordingDurationMs) {
-          this.setState('idle')
-          resolve({ success: false, cancelled: true, error: '录音时间过短，已取消' })
-          return
-        }
-
-        this.processAudio(res.tempFilePath)
-          .then((result) => {
-            this.setState('idle')
-            resolve(result)
-          })
-          .catch((error) => {
-            this.setState('idle')
-            resolve({ success: false, error: error.message })
-          })
-      })
-
-      this.recorderManager.stop()
+      this.pendingStop = resolve
+      try {
+        this.recorderManager.stop()
+      } catch (error) {
+        this.pendingStop = undefined
+        this.setState('idle')
+        resolve({ success: false, error: error instanceof Error ? error.message : '录音停止失败' })
+      }
     })
   }
 
   async cancelRecording(): Promise<void> {
     return new Promise((resolve) => {
       if (this.state === 'recording') {
+        this.cancelRequested = true
+        this.pendingStart?.reject(new Error('录音已取消'))
+        this.pendingStart = undefined
         this.recorderManager.stop()
       }
       this.setState('idle')

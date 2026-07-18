@@ -173,7 +173,7 @@ npm test             # 类型检查 + 核心校验
 
 1. 在微信云开发控制台创建环境，记录环境 ID
 2. 将环境 ID 填入 `src/utils/cloud.ts` 的 `cloudEnvId`
-3. 创建所需数据库集合（共 8 个）
+3. 创建所需数据库集合（共 10 个，详见 `cloudfunctions/README.md`）
 4. 依次上传部署 4 个云函数：`family` → `records` → `reminders` → `speech-to-text`
 5. 为 `reminders` 配置定时触发器（每 5 分钟）
 6. 按需配置语音识别服务商的环境变量
@@ -182,7 +182,7 @@ npm test             # 类型检查 + 核心校验
 
 ### 记录去重
 
-多家庭成员可能同时保存相同记录。`records` 云函数使用数据库事务 + `record_dedupes` 幂等键集合，确保同一时间同一内容的记录只保留一条。
+网络重试可能重复提交同一条记录。`records` 云函数使用数据库事务 + `record_dedupes` 幂等键集合，按客户端操作 ID 去重；同一时间、同一内容的两条真实记录会分别保留。
 
 ### 离线容错
 

@@ -1,4 +1,5 @@
 const cloud = require('wx-server-sdk')
+const crypto = require('crypto')
 
 cloud.init({
   env: cloud.DYNAMIC_CURRENT_ENV
@@ -10,17 +11,42 @@ const families = db.collection('families')
 const members = db.collection('family_members')
 const records = db.collection('records')
 const invites = db.collection('invites')
+const familyBindings = db.collection('family_bindings')
 const reminderSettings = db.collection('reminder_settings')
 const userPreferences = db.collection('user_preferences')
 const pageSize = 100
 const familyBindingLimitError = '一个微信账号只能创建或加入一个家庭'
 
 function randomToken () {
-  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
+  return crypto.randomBytes(24).toString('hex')
 }
 
 function randomFamilyCode () {
   return String(Math.floor(100000 + Math.random() * 900000))
+}
+
+function familyBindingId (openid) {
+  return crypto.createHash('sha256').update(String(openid)).digest('hex')
+}
+
+function reminderSettingsId (openid) {
+  return crypto.createHash('sha256').update(`reminder:${String(openid)}`).digest('hex')
+}
+
+function userPreferenceId (openid) {
+  return crypto.createHash('sha256').update(`preference:${String(openid)}`).digest('hex')
+}
+
+async function runInTransaction (work) {
+  const transaction = await db.startTransaction()
+  try {
+    const result = await work(transaction)
+    await transaction.commit()
+    return result
+  } catch (error) {
+    await transaction.rollback().catch(() => {})
+    throw error
+  }
 }
 
 async function generateUniqueFamilyCode () {
@@ -33,9 +59,11 @@ async function generateUniqueFamilyCode () {
 }
 
 function assertOpenid (openid) {
-  if (!openid) {
-    throw new Error('未获取到用户身份')
-  }
+  if (!openid) throw new Error('未获取到用户身份')
+}
+
+async function getFamilyBinding (openid) {
+  return familyBindings.doc(familyBindingId(openid)).get().then(result => result.data).catch(() => null)
 }
 
 async function isFamilyMember (familyId, openid) {
@@ -45,17 +73,50 @@ async function isFamilyMember (familyId, openid) {
 }
 
 async function assertFamilyMember (familyId, openid) {
-  const ok = await isFamilyMember(familyId, openid)
-  if (!ok) {
+  const binding = await getFamilyBinding(openid)
+  if (!binding || binding.state !== 'active' || binding.familyId !== familyId) {
     throw new Error('无权访问该家庭')
   }
+  if (!await isFamilyMember(familyId, openid)) throw new Error('无权访问该家庭')
 }
 
-async function assertSingleFamilyBinding (openid, familyId = '') {
-  const result = await members.where({ openid }).limit(pageSize).get()
-  const otherFamily = result.data.find(member => member.familyId && member.familyId !== familyId)
-  if (otherFamily) throw new Error(familyBindingLimitError)
-  return result.data.find(member => member.familyId === familyId) || null
+async function assertFamilyOwner (familyId, openid) {
+  await assertFamilyMember(familyId, openid)
+  const familyResult = await families.doc(familyId).get().catch(() => null)
+  if (!familyResult?.data || familyResult.data.ownerOpenid !== openid) {
+    throw new Error('只有创建者可以执行此操作')
+  }
+  return familyResult.data
+}
+
+async function claimFamilyBinding (transaction, openid, familyId, options = {}) {
+  const bindingRef = transaction.collection('family_bindings').doc(familyBindingId(openid))
+  const bindingResult = await bindingRef.get().catch(() => null)
+  const binding = bindingResult?.data
+  const allowLegacyDuplicates = Boolean(options.allowLegacyDuplicates)
+
+  if (binding?.familyId && binding.familyId !== familyId && binding.state !== 'removed') {
+    throw new Error(familyBindingLimitError)
+  }
+
+  const memberships = await transaction.collection('family_members').where({ openid }).limit(pageSize).get()
+  const otherFamily = memberships.data.find(member => member.familyId && member.familyId !== familyId)
+  if (otherFamily && !allowLegacyDuplicates) throw new Error(familyBindingLimitError)
+
+  const now = Date.now()
+  await bindingRef.set({
+    data: {
+      openid,
+      familyId,
+      state: 'active',
+      createdAt: binding?.createdAt || now,
+      updatedAt: now
+    }
+  })
+}
+
+async function backfillFamilyBinding (openid, familyId) {
+  await runInTransaction(transaction => claimFamilyBinding(transaction, openid, familyId, { allowLegacyDuplicates: true }))
 }
 
 async function familyHasRecords (familyId) {
@@ -63,7 +124,16 @@ async function familyHasRecords (familyId) {
   return Boolean(result?.data?.length)
 }
 
+function hasBabyProfile (babyInfo) {
+  return Boolean(babyInfo && typeof babyInfo === 'object' && Object.values(babyInfo).some(value => String(value || '').trim()))
+}
+
 async function findRecoverableFamilyId (openid, excludedFamilyId = '') {
+  const binding = await getFamilyBinding(openid)
+  if (binding?.state === 'active' && binding.familyId && binding.familyId !== excludedFamilyId && await isFamilyMember(binding.familyId, openid)) {
+    return binding.familyId
+  }
+
   const result = await members.where({ openid }).limit(pageSize).get()
   const memberships = result.data
     .filter(member => member.familyId)
@@ -88,7 +158,6 @@ async function findRecoverableFamilyId (openid, excludedFamilyId = '') {
 
 function displayMemberName (member, viewerOpenid) {
   if (member.openid === viewerOpenid) return '我'
-  // 旧版本将所有成员名称都写成“我”，在读取时按身份回退，避免历史家庭继续显示错误名称。
   return member.name && member.name !== '我' ? member.name : member.role || '家人'
 }
 
@@ -105,7 +174,6 @@ async function buildFamily (familyId, openid) {
   const familyResult = await families.doc(familyId).get()
   const family = familyResult.data
   const familyMembers = await fetchAllCollectionItems(members.where({ familyId }))
-  // 老家庭可能没有 familyCode，自动补上
   if (!family.familyCode) {
     const familyCode = await generateUniqueFamilyCode()
     await families.doc(familyId).update({ data: { familyCode } })
@@ -138,35 +206,41 @@ async function removeCollectionItems (collection, query) {
 }
 
 async function createFamily (openid, babyName, babyInfo = {}) {
-  await assertSingleFamilyBinding(openid)
   const now = Date.now()
   const familyCode = await generateUniqueFamilyCode()
-  const familyResult = await families.add({
-    data: {
-      babyName: babyName || '',
-      babyInfo: babyInfo || {},
-      familyCode,
-      ownerOpenid: openid,
-      createdAt: now,
-      updatedAt: now
-    }
-  })
-  const familyId = familyResult._id
-  await members.add({
-    data: {
-      familyId,
-      openid,
-      name: '家人',
-      role: '家人',
-      joinedAt: now,
-      isOwner: true
-    }
+  const familyId = await runInTransaction(async transaction => {
+    const binding = await transaction.collection('family_bindings').doc(familyBindingId(openid)).get().catch(() => null)
+    if (binding?.data?.familyId && binding.data.state !== 'removed') throw new Error(familyBindingLimitError)
+
+    const legacyMemberships = await transaction.collection('family_members').where({ openid }).limit(1).get()
+    if (legacyMemberships.data.length > 0) throw new Error(familyBindingLimitError)
+
+    const familyResult = await transaction.collection('families').add({
+      data: {
+        babyName: babyName || '',
+        babyInfo: babyInfo || {},
+        familyCode,
+        ownerOpenid: openid,
+        createdAt: now,
+        updatedAt: now
+      }
+    })
+    await transaction.collection('family_members').add({
+      data: {
+        familyId: familyResult._id,
+        openid,
+        name: '家人',
+        role: '家人',
+        joinedAt: now,
+        isOwner: true
+      }
+    })
+    await transaction.collection('family_bindings').doc(familyBindingId(openid)).set({
+      data: { openid, familyId: familyResult._id, state: 'active', createdAt: now, updatedAt: now }
+    })
+    return familyResult._id
   })
   return buildFamily(familyId, openid)
-}
-
-function hasBabyProfile (babyInfo) {
-  return Boolean(babyInfo && typeof babyInfo === 'object' && Object.values(babyInfo).some(value => String(value || '').trim()))
 }
 
 function mergeBabyProfile (current, incoming) {
@@ -181,46 +255,65 @@ async function isEmptyFamily (family) {
   return !family.babyName && !hasBabyProfile(family.babyInfo) && !(await familyHasRecords(family._id))
 }
 
-async function ensureFamily (event, openid) {
-  const familyId = event.familyId
-  if (familyId && await isFamilyMember(familyId, openid)) {
-    const familyResult = await families.doc(familyId).get()
-    const family = familyResult.data
-    const recoverableFamilyId = await isEmptyFamily(family)
-      ? await findRecoverableFamilyId(openid, familyId)
-      : ''
-    if (recoverableFamilyId) return buildFamily(recoverableFamilyId, openid)
-    if (family.ownerOpenid === openid && event.babyName) {
-      await families.doc(familyId).update({
-        data: {
-          babyName: event.babyName,
-          babyInfo: mergeBabyProfile(family.babyInfo, event.babyInfo),
-          updatedAt: Date.now()
-        }
-      })
-    }
-    return buildFamily(familyId, openid)
+async function ensureExistingFamily (familyId, event, openid) {
+  const familyResult = await families.doc(familyId).get()
+  const family = familyResult.data
+  const recoverableFamilyId = await isEmptyFamily(family)
+    ? await findRecoverableFamilyId(openid, familyId)
+    : ''
+  if (recoverableFamilyId) {
+    await backfillFamilyBinding(openid, recoverableFamilyId)
+    return buildFamily(recoverableFamilyId, openid)
   }
-  if (familyId) {
-    const familyResult = await families.doc(familyId).get().catch(() => null)
-    if (familyResult?.data) throw new Error('你已被移出该家庭')
+  if (family.ownerOpenid === openid && event.babyName) {
+    await families.doc(familyId).update({
+      data: {
+        babyName: event.babyName,
+        babyInfo: mergeBabyProfile(family.babyInfo, event.babyInfo),
+        updatedAt: Date.now()
+      }
+    })
+  }
+  await backfillFamilyBinding(openid, familyId)
+  return buildFamily(familyId, openid)
+}
+
+async function ensureFamily (event, openid) {
+  const localFamilyId = event.familyId
+  const binding = await getFamilyBinding(openid)
+
+  if (binding?.state === 'removed' && localFamilyId && binding.familyId === localFamilyId) {
+    throw new Error('你已被移出该家庭')
   }
 
-  // Fresh installs only have a locally generated placeholder ID. Recover the
-  // user's most recent valid membership before creating a new empty family.
+  if (binding?.state === 'active' && binding.familyId && await isFamilyMember(binding.familyId, openid)) {
+    return ensureExistingFamily(binding.familyId, event, openid)
+  }
+
+  if (localFamilyId && await isFamilyMember(localFamilyId, openid)) {
+    return ensureExistingFamily(localFamilyId, event, openid)
+  }
+
   const recoverableFamilyId = await findRecoverableFamilyId(openid)
-  if (recoverableFamilyId) return buildFamily(recoverableFamilyId, openid)
+  if (recoverableFamilyId) {
+    await backfillFamilyBinding(openid, recoverableFamilyId)
+    return buildFamily(recoverableFamilyId, openid)
+  }
 
   return createFamily(openid, event.babyName, event.babyInfo)
 }
 
 async function restoreFamily (openid) {
+  const binding = await getFamilyBinding(openid)
+  if (binding?.state === 'removed') throw new Error('你已被移出该家庭')
   const recoverableFamilyId = await findRecoverableFamilyId(openid)
-  return recoverableFamilyId ? buildFamily(recoverableFamilyId, openid) : null
+  if (!recoverableFamilyId) return null
+  await backfillFamilyBinding(openid, recoverableFamilyId)
+  return buildFamily(recoverableFamilyId, openid)
 }
 
 async function updateBaby (event, openid) {
-  await assertFamilyMember(event.familyId, openid)
+  await assertFamilyOwner(event.familyId, openid)
   await families.doc(event.familyId).update({
     data: {
       babyName: event.babyName || '',
@@ -233,14 +326,13 @@ async function updateBaby (event, openid) {
 
 async function updateMyRole (event, openid) {
   await assertFamilyMember(event.familyId, openid)
-  const role = event.role || '家人'
+  const role = String(event.role || '家人').slice(0, 16)
   const result = await members.where({ familyId: event.familyId, openid }).limit(1).get()
   const member = result.data[0]
   if (!member) throw new Error('无权访问该家庭')
   await members.doc(member._id).update({
     data: {
       role,
-      // 仅修复没有名称或由旧版本写入“我”的成员；未来增加昵称时不覆盖真实名称。
       ...(!member.name || member.name === '我' ? { name: role } : {}),
       updatedAt: Date.now()
     }
@@ -249,9 +341,7 @@ async function updateMyRole (event, openid) {
 }
 
 async function removeFamilyMember (event, openid) {
-  const familyResult = await families.doc(event.familyId).get()
-  const family = familyResult.data
-  if (family.ownerOpenid !== openid) throw new Error('只有创建者可以移出成员')
+  const family = await assertFamilyOwner(event.familyId, openid)
   if (!event.memberId) throw new Error('缺少成员信息')
 
   const memberResult = await members.doc(event.memberId).get()
@@ -260,7 +350,19 @@ async function removeFamilyMember (event, openid) {
     throw new Error('不能移出创建者')
   }
 
-  await members.doc(event.memberId).remove()
+  await runInTransaction(async transaction => {
+    await transaction.collection('family_members').doc(event.memberId).remove()
+    await transaction.collection('family_bindings').doc(familyBindingId(member.openid)).set({
+      data: {
+        openid: member.openid,
+        familyId: event.familyId,
+        state: 'removed',
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      }
+    })
+  })
+  await removeCollectionItems(reminderSettings, reminderSettings.where({ familyId: event.familyId, openid: member.openid }))
   await removeCollectionItems(invites, invites.where({ familyId: event.familyId }))
   await families.doc(event.familyId).update({
     data: {
@@ -271,11 +373,60 @@ async function removeFamilyMember (event, openid) {
   return buildFamily(event.familyId, openid)
 }
 
+async function leaveFamily (event, openid) {
+  const familyId = event.familyId
+  await assertFamilyMember(familyId, openid)
+  const familyResult = await families.doc(familyId).get().catch(() => null)
+  const family = familyResult?.data
+  if (!family) throw new Error('家庭不存在')
+  if (family.ownerOpenid === openid) {
+    throw new Error('创建者请先转让创建者身份，再退出家庭')
+  }
+
+  const memberResult = await members.where({ familyId, openid }).limit(1).get()
+  const member = memberResult.data[0]
+  if (!member) throw new Error('未找到当前家庭成员')
+
+  await runInTransaction(async transaction => {
+    await transaction.collection('family_members').doc(member._id).remove()
+    await transaction.collection('family_bindings').doc(familyBindingId(openid)).remove()
+  })
+  await removeCollectionItems(reminderSettings, reminderSettings.where({ familyId, openid }))
+  return { ok: true }
+}
+
+async function transferFamilyOwnership (event, openid) {
+  const family = await assertFamilyOwner(event.familyId, openid)
+  const targetMemberId = String(event.memberId || '')
+  if (!targetMemberId) throw new Error('请选择要转让的家庭成员')
+
+  const targetResult = await members.doc(targetMemberId).get().catch(() => null)
+  const target = targetResult?.data
+  if (!target || target.familyId !== event.familyId || target.openid === openid) {
+    throw new Error('请选择另一位当前家庭成员')
+  }
+
+  await runInTransaction(async transaction => {
+    const currentOwner = await transaction.collection('family_members').where({ familyId: event.familyId, openid }).limit(1).get()
+    const latestTarget = await transaction.collection('family_members').doc(targetMemberId).get().catch(() => null)
+    if (!currentOwner.data[0] || !latestTarget?.data || latestTarget.data.familyId !== event.familyId) {
+      throw new Error('家庭成员已变更，请刷新后重试')
+    }
+    const now = Date.now()
+    await transaction.collection('families').doc(event.familyId).update({
+      data: { ownerOpenid: latestTarget.data.openid, updatedAt: now }
+    })
+    await transaction.collection('family_members').doc(currentOwner.data[0]._id).update({ data: { isOwner: false, updatedAt: now } })
+    await transaction.collection('family_members').doc(targetMemberId).update({ data: { isOwner: true, updatedAt: now } })
+  })
+  return buildFamily(event.familyId, openid)
+}
+
 async function createInvite (event, openid) {
-  await assertFamilyMember(event.familyId, openid)
+  await assertFamilyOwner(event.familyId, openid)
   const token = randomToken()
   const now = Date.now()
-  await invites.add({
+  await invites.doc(token).set({
     data: {
       token,
       familyId: event.familyId,
@@ -289,78 +440,36 @@ async function createInvite (event, openid) {
 }
 
 async function joinFamily (event, openid) {
-  let familyId = event.familyId
-  let role = event.role || '家人'
+  const token = String(event.token || '')
+  const role = String(event.role || '家人').slice(0, 16)
+  if (!token || token.length < 32) throw new Error('邀请已失效')
 
-  if (!event.token) {
-    throw new Error('邀请已失效')
-  }
-
-  const inviteResult = await invites.where({ token: event.token }).limit(1).get()
-  const invite = inviteResult.data[0]
-  if (!invite || invite.used || invite.expiresAt < Date.now()) {
-    throw new Error('邀请已失效')
-  }
-  familyId = invite.familyId
-
-  if (!familyId) {
-    throw new Error('邀请已失效')
-  }
-
-  const existed = await assertSingleFamilyBinding(openid, familyId)
-  if (!existed) {
-    await members.add({
-      data: {
-        familyId,
-        openid,
-        name: role,
-        role,
-        joinedAt: Date.now(),
-        isOwner: false
-      }
-    })
-  }
-
-  await invites.doc(invite._id).update({
-    data: {
-      used: true,
-      usedBy: openid,
-      usedAt: Date.now()
+  const familyId = await runInTransaction(async transaction => {
+    const inviteResult = await transaction.collection('invites').doc(token).get().catch(() => null)
+    const invite = inviteResult?.data
+    if (!invite || invite.used || Number(invite.expiresAt) < Date.now() || !invite.familyId) {
+      throw new Error('邀请已失效')
     }
-  })
 
-  return buildFamily(familyId, openid)
-}
-
-async function joinByFamilyCode (event, openid) {
-  const familyCode = String(event.familyCode || '').trim()
-  if (!familyCode || !/^\d{6}$/.test(familyCode)) {
-    throw new Error('请输入6位家庭号')
-  }
-
-  const result = await families.where({ familyCode }).limit(1).get()
-  if (result.data.length === 0) {
-    throw new Error('未找到该家庭号，请检查后重试')
-  }
-
-  const family = result.data[0]
-  const familyId = family._id
-  const role = event.role || '家人'
-
-  const existed = await assertSingleFamilyBinding(openid, familyId)
-  if (!existed) {
-    await members.add({
-      data: {
-        familyId,
-        openid,
-        name: role,
-        role,
-        joinedAt: Date.now(),
-        isOwner: false
-      }
+    await claimFamilyBinding(transaction, openid, invite.familyId)
+    const existing = await transaction.collection('family_members').where({ familyId: invite.familyId, openid }).limit(1).get()
+    if (existing.data.length === 0) {
+      await transaction.collection('family_members').add({
+        data: {
+          familyId: invite.familyId,
+          openid,
+          name: role,
+          role,
+          joinedAt: Date.now(),
+          isOwner: false
+        }
+      })
+    }
+    await transaction.collection('invites').doc(token).update({
+      data: { used: true, usedBy: openid, usedAt: Date.now() }
     })
-  }
-
+    return invite.familyId
+  })
   return buildFamily(familyId, openid)
 }
 
@@ -368,6 +477,12 @@ async function updateReminderSettings (event, openid) {
   await assertFamilyMember(event.familyId, openid)
   const now = Date.now()
   const settings = event.settings || {}
+  const items = settings.items || {}
+  const rawSubscriptionTypes = settings.subscriptionTypes || {}
+  const subscriptionTypes = {
+    feed: rawSubscriptionTypes.feed === undefined ? Boolean(settings.subscribeAccepted && items.feed) : Boolean(rawSubscriptionTypes.feed),
+    medicine: rawSubscriptionTypes.medicine === undefined ? Boolean(settings.subscribeAccepted && items.medicine) : Boolean(rawSubscriptionTypes.medicine)
+  }
   const data = {
     familyId: event.familyId,
     openid,
@@ -375,19 +490,29 @@ async function updateReminderSettings (event, openid) {
     dailyEnabled: settings.dailyEnabled === undefined ? Boolean(settings.enabled) : Boolean(settings.dailyEnabled),
     time: settings.time || '20:00',
     times: settings.times || {},
-    items: settings.items || {},
+    items,
     oneTimeReminders: Array.isArray(settings.oneTimeReminders) ? settings.oneTimeReminders.slice(0, 50) : [],
-    subscribeAccepted: Boolean(settings.subscribeAccepted),
+    subscribeAccepted: subscriptionTypes.feed || subscriptionTypes.medicine,
+    subscriptionTypes,
     templateId: event.templateId || '',
     templateIds: event.templateIds || {},
     updatedAt: now
   }
-  const existed = await reminderSettings.where({ familyId: event.familyId, openid }).limit(1).get()
-  if (existed.data.length > 0) {
-    await reminderSettings.doc(existed.data[0]._id).update({ data })
-  } else {
-    await reminderSettings.add({ data: { ...data, createdAt: now } })
-  }
+  const id = reminderSettingsId(openid)
+  await runInTransaction(async transaction => {
+    const canonical = await transaction.collection('reminder_settings').doc(id).get().catch(() => null)
+    let existing = canonical?.data
+    if (!existing) {
+      const legacy = await transaction.collection('reminder_settings').where({ familyId: event.familyId, openid }).limit(1).get()
+      existing = legacy.data[0]
+      if (existing?._id && existing._id !== id) {
+        await transaction.collection('reminder_settings').doc(existing._id).remove()
+      }
+    }
+    await transaction.collection('reminder_settings').doc(id).set({
+      data: { ...data, createdAt: existing?.createdAt || now }
+    })
+  })
   return { ok: true }
 }
 
@@ -399,6 +524,8 @@ async function clearReminderSettings (event, openid) {
 
 async function getReminderSettings (event, openid) {
   await assertFamilyMember(event.familyId, openid)
+  const canonical = await reminderSettings.doc(reminderSettingsId(openid)).get().catch(() => null)
+  if (canonical?.data?.familyId === event.familyId) return { settings: canonical.data }
   const existed = await reminderSettings.where({ familyId: event.familyId, openid }).limit(1).get()
   return { settings: existed.data[0] || null }
 }
@@ -407,7 +534,8 @@ function normalizeCareData (careData) {
   const data = careData && typeof careData === 'object' ? careData : {}
   return {
     medicinePlans: Array.isArray(data.medicinePlans) ? data.medicinePlans.slice(0, 100) : [],
-    growthRecords: Array.isArray(data.growthRecords) ? data.growthRecords.slice(0, 500) : []
+    growthRecords: Array.isArray(data.growthRecords) ? data.growthRecords.slice(0, 500) : [],
+    updatedAt: Number(data.updatedAt) || 0
   }
 }
 
@@ -419,55 +547,76 @@ async function getCareData (event, openid) {
 
 async function saveCareData (event, openid) {
   await assertFamilyMember(event.familyId, openid)
-  await families.doc(event.familyId).update({
-    data: { careData: normalizeCareData(event.careData), updatedAt: Date.now() }
+  return runInTransaction(async transaction => {
+    const familyResult = await transaction.collection('families').doc(event.familyId).get()
+    const current = normalizeCareData(familyResult.data.careData)
+    const hasExpectedVersion = Object.prototype.hasOwnProperty.call(event, 'expectedUpdatedAt')
+    const expectedUpdatedAt = Number(event.expectedUpdatedAt || 0)
+    if (hasExpectedVersion && expectedUpdatedAt !== current.updatedAt) {
+      return { ok: false, conflict: true, careData: current }
+    }
+
+    const now = Date.now()
+    const careData = { ...normalizeCareData(event.careData), updatedAt: now }
+    await transaction.collection('families').doc(event.familyId).update({ data: { careData, updatedAt: now } })
+    return { ok: true, careData }
   })
-  return { ok: true }
 }
 
 async function clearCareData (event, openid) {
-  await assertFamilyMember(event.familyId, openid)
-  await families.doc(event.familyId).update({
-    data: { careData: normalizeCareData(), updatedAt: Date.now() }
-  })
-  return { ok: true }
+  await assertFamilyOwner(event.familyId, openid)
+  const now = Date.now()
+  const careData = { ...normalizeCareData(), updatedAt: now }
+  await families.doc(event.familyId).update({ data: { careData, updatedAt: now } })
+  return { ok: true, careData }
 }
 
 async function saveQuickActionOrder (event, openid) {
   const order = Array.isArray(event.quickActionOrder) ? event.quickActionOrder : []
   const types = Array.isArray(event.quickActionTypes) ? event.quickActionTypes : []
   const columns = event.quickActionColumns === 4 ? 4 : 3
-  if (order.length === 0) {
-    throw new Error('快捷操作顺序不能为空')
-  }
+  if (order.length === 0) throw new Error('快捷操作顺序不能为空')
 
   const now = Date.now()
-  const existed = await userPreferences.where({ openid }).limit(1).get()
-  if (existed.data.length > 0) {
-    await userPreferences.doc(existed.data[0]._id).update({
-      data: { quickActionOrder: order, quickActionTypes: types, quickActionColumns: columns, updatedAt: now }
+  const id = userPreferenceId(openid)
+  await runInTransaction(async transaction => {
+    const canonical = await transaction.collection('user_preferences').doc(id).get().catch(() => null)
+    let existing = canonical?.data
+    if (!existing) {
+      const legacy = await transaction.collection('user_preferences').where({ openid }).limit(1).get()
+      existing = legacy.data[0]
+      if (existing?._id && existing._id !== id) {
+        await transaction.collection('user_preferences').doc(existing._id).remove()
+      }
+    }
+    await transaction.collection('user_preferences').doc(id).set({
+      data: {
+        openid,
+        quickActionOrder: order,
+        quickActionTypes: types,
+        quickActionColumns: columns,
+        createdAt: existing?.createdAt || now,
+        updatedAt: now
+      }
     })
-  } else {
-    await userPreferences.add({
-      data: { openid, quickActionOrder: order, quickActionTypes: types, quickActionColumns: columns, createdAt: now, updatedAt: now }
-    })
-  }
+  })
   return { ok: true, quickActionOrder: order, quickActionTypes: types, quickActionColumns: columns }
 }
 
 async function getQuickActionOrder (event, openid) {
-  const existed = await userPreferences.where({ openid }).limit(1).get()
-  if (existed.data.length > 0 && Array.isArray(existed.data[0].quickActionOrder)) {
+  const canonical = await userPreferences.doc(userPreferenceId(openid)).get().catch(() => null)
+  const existing = canonical?.data || (await userPreferences.where({ openid }).limit(1).get()).data[0]
+  if (existing && Array.isArray(existing.quickActionOrder)) {
     return {
-      quickActionOrder: existed.data[0].quickActionOrder,
-      quickActionTypes: Array.isArray(existed.data[0].quickActionTypes) ? existed.data[0].quickActionTypes : undefined,
-      quickActionColumns: existed.data[0].quickActionColumns === 4 ? 4 : existed.data[0].quickActionColumns === 3 ? 3 : undefined
+      quickActionOrder: existing.quickActionOrder,
+      quickActionTypes: Array.isArray(existing.quickActionTypes) ? existing.quickActionTypes : undefined,
+      quickActionColumns: existing.quickActionColumns === 4 ? 4 : existing.quickActionColumns === 3 ? 3 : undefined
     }
   }
   return { quickActionOrder: [], quickActionTypes: [] }
 }
 
-exports.main = async (event) => {
+exports.main = async (event = {}) => {
   const { OPENID } = cloud.getWXContext()
   assertOpenid(OPENID)
 
@@ -477,9 +626,10 @@ exports.main = async (event) => {
   if (action === 'updateBaby') return { family: await updateBaby(event, OPENID) }
   if (action === 'updateMyRole') return { family: await updateMyRole(event, OPENID) }
   if (action === 'removeFamilyMember') return { family: await removeFamilyMember(event, OPENID) }
+  if (action === 'leaveFamily') return leaveFamily(event, OPENID)
+  if (action === 'transferFamilyOwnership') return { family: await transferFamilyOwnership(event, OPENID) }
   if (action === 'createInvite') return createInvite(event, OPENID)
   if (action === 'joinFamily') return { family: await joinFamily(event, OPENID) }
-  if (action === 'joinByFamilyCode') return { family: await joinByFamilyCode(event, OPENID) }
   if (action === 'updateReminderSettings') return updateReminderSettings(event, OPENID)
   if (action === 'clearReminderSettings') return clearReminderSettings(event, OPENID)
   if (action === 'getReminderSettings') return getReminderSettings(event, OPENID)

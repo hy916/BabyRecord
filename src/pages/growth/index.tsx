@@ -26,6 +26,10 @@ export default function GrowthPage () {
     const detail = [weightKg ? `体重${weightKg}kg` : '', heightCm ? `身高${heightCm}cm` : '', headCm ? `头围${headCm}cm` : ''].filter(Boolean).join(' · ')
     const next = { type: 'growth' as const, icon: '👶', title: '成长记录', detail, date: time.date, time: time.time, meta: { weightKg, heightCm, headCm }, note }
     const saved = editingRecord ? await updateRecord(editingRecord.id, next) : await saveRecord(next)
+    if (!saved) {
+      Taro.showToast({ title: '记录已被其他成员修改，请刷新后重试', icon: 'none' })
+      return
+    }
     Taro.showToast({ title: isEditing ? '已更新' : '已保存', icon: 'success' })
     backAfterMutation(saved?.id)
   }

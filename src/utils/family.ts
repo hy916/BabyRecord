@@ -38,6 +38,10 @@ type InviteResponse = {
   token: string
 }
 
+type SimpleResponse = {
+  ok?: boolean
+}
+
 function toTimestamp (value: unknown) {
   if (typeof value === 'number') return value
   if (typeof value === 'string') {
@@ -100,7 +104,7 @@ export async function restoreCloudFamily () {
     return next
   } catch (error) {
     console.warn('恢复云端家庭失败', error)
-    return null
+    throw error
   }
 }
 
@@ -157,6 +161,30 @@ export async function removeCloudFamilyMember (familyId: string, memberId: strin
   return next
 }
 
+export async function leaveCloudFamily (familyId: string) {
+  if (!familyId || !initCloud()) return false
+
+  const response = await callCloudFunction<SimpleResponse>('family', {
+    action: 'leaveFamily',
+    familyId
+  })
+  return response.ok !== false
+}
+
+export async function transferCloudFamilyOwnership (familyId: string, memberId: string) {
+  if (!familyId || !memberId || !initCloud()) return null
+
+  const response = await callCloudFunction<FamilyResponse>('family', {
+    action: 'transferFamilyOwnership',
+    familyId,
+    memberId
+  })
+  if (!response.family) return null
+  const next = normalizeFamily(response.family)
+  cacheFamily(next)
+  return next
+}
+
 export async function createFamilyInvite (familyId: string) {
   if (!familyId || !initCloud()) return ''
 
@@ -189,26 +217,6 @@ export async function joinFamilyByInvite (token: string, fallbackFamilyId: strin
     return next
   } catch (error) {
     console.warn('加入云端家庭失败', error)
-    throw error
-  }
-}
-
-export async function joinFamilyByCode (familyCode: string, role: string = '家人', babyName: string = '') {
-  if (!initCloud()) return null
-
-  try {
-    const response = await callCloudFunction<FamilyResponse>('family', {
-      action: 'joinByFamilyCode',
-      familyCode,
-      role,
-      babyName
-    })
-    if (!response.family) return null
-    const next = normalizeFamily(response.family)
-    cacheFamily(next)
-    return next
-  } catch (error) {
-    console.warn('通过家庭号加入失败', error)
     throw error
   }
 }

@@ -154,6 +154,10 @@ export default function FeedPage () {
     const saved = editingRecord
       ? await updateRecord(editingRecord.id, nextRecord)
       : await saveRecord(nextRecord)
+    if (!saved) {
+      Taro.showToast({ title: '记录已被其他成员修改，请刷新后重试', icon: 'none' })
+      return
+    }
     if (isBreast) clearBreastTimerSession()
     if (editingRecord) {
       Taro.showToast({ title: '已更新', icon: 'success' })
@@ -176,14 +180,23 @@ export default function FeedPage () {
   }
   const enableFeedingReminder = async () => {
     const accepted = await enableFeedingReminderSubscription(reminderTime)
-    if (!accepted) return
+    if (!accepted) {
+      Taro.showToast({ title: '提醒保存失败，请稍后重试', icon: 'none' })
+      return
+    }
     setFeedingReminderEnabled(true)
     Taro.showToast({ title: `${reminderTime} 提醒已开启`, icon: 'success' })
   }
-  const changeFeedingReminderTime = (nextTime: string) => {
+  const changeFeedingReminderTime = async (nextTime: string) => {
+    const previousTime = reminderTime
     setReminderTime(nextTime)
     if (feedingReminderEnabled) {
-      saveFeedingReminderSettings(nextTime, true)
+      const saved = await saveFeedingReminderSettings(nextTime, true)
+      if (!saved) {
+        setReminderTime(previousTime)
+        Taro.showToast({ title: '提醒时间保存失败', icon: 'none' })
+        return
+      }
       Taro.showToast({ title: '提醒时间已更新', icon: 'success' })
     }
   }

@@ -1,4 +1,5 @@
 const cloud = require('wx-server-sdk')
+const crypto = require('crypto')
 
 cloud.init({
   env: cloud.DYNAMIC_CURRENT_ENV
@@ -9,16 +10,18 @@ const reminderSettings = db.collection('reminder_settings')
 const reminderLogs = db.collection('reminder_logs')
 const families = db.collection('families')
 const records = db.collection('records')
+const members = db.collection('family_members')
+const familyBindings = db.collection('family_bindings')
 const defaultReminderTemplateIds = {
   feed: 'Xp1-dElxNG-SH_86m8Er-Jj11lrlCtZhF6wZnXtT_9E',
   medicine: 'pGLPWj7vUGHOHh4M_R0rHjQcMZPLR4xHr2CJiuiUFBM'
 }
 const validMiniprogramStates = ['formal', 'trial', 'developer']
 const pageSize = 100
+const reminderClaimTtl = 10 * 60 * 1000
 
-function chinaNow (value) {
-  const timestamp = value ? new Date(value).getTime() : Date.now()
-  return new Date(timestamp + 8 * 60 * 60 * 1000)
+function chinaNow () {
+  return new Date(Date.now() + 8 * 60 * 60 * 1000)
 }
 
 function pad (value) {
@@ -36,6 +39,54 @@ function minuteOfDay (time) {
 
 function reminderTimeFor (setting, type) {
   return setting.times?.[type] || setting.time || '20:00'
+}
+
+function familyBindingId (openid) {
+  return crypto.createHash('sha256').update(String(openid)).digest('hex')
+}
+
+function subscriptionTypesFor (setting) {
+  const raw = setting?.subscriptionTypes || {}
+  const legacyAccepted = Boolean(setting?.subscribeAccepted)
+  return {
+    feed: raw.feed === undefined ? legacyAccepted && Boolean(setting?.items?.feed) : Boolean(raw.feed),
+    medicine: raw.medicine === undefined ? legacyAccepted && Boolean(setting?.items?.medicine) : Boolean(raw.medicine)
+  }
+}
+
+function hasReminderSubscription (setting, type) {
+  return Boolean(subscriptionTypesFor(setting)[type])
+}
+
+async function consumeReminderSubscription (setting, type) {
+  if (!setting?._id || (type !== 'feed' && type !== 'medicine')) return
+  const now = Date.now()
+  const next = await runInTransaction(async transaction => {
+    const current = await transaction.collection('reminder_settings').doc(setting._id).get().catch(() => null)
+    if (!current?.data || current.data.familyId !== setting.familyId || current.data.openid !== setting.openid) return null
+    const subscriptionTypes = subscriptionTypesFor(current.data)
+    subscriptionTypes[type] = false
+    await transaction.collection('reminder_settings').doc(setting._id).update({
+      data: {
+        subscriptionTypes,
+        subscribeAccepted: subscriptionTypes.feed || subscriptionTypes.medicine,
+        updatedAt: now
+      }
+    })
+    return subscriptionTypes
+  })
+  if (next) {
+    setting.subscriptionTypes = next
+    setting.subscribeAccepted = next.feed || next.medicine
+  }
+}
+
+async function isActiveFamilyMember (setting) {
+  if (!setting?.familyId || !setting?.openid) return false
+  const binding = await familyBindings.doc(familyBindingId(setting.openid)).get().catch(() => null)
+  if (!binding?.data || binding.data.state !== 'active' || binding.data.familyId !== setting.familyId) return false
+  const member = await members.where({ familyId: setting.familyId, openid: setting.openid }).limit(1).get()
+  return member.data.length > 0
 }
 
 function isDueTime (time, nowMinutes) {
@@ -60,24 +111,73 @@ function oneTimeLogType (reminder) {
 }
 
 function timeLabelFromTimestamp (timestamp) {
-  const date = chinaNow(Number(timestamp))
+  const date = new Date(Number(timestamp) + 8 * 60 * 60 * 1000)
   return `${dateKey(date)} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`
 }
 
-async function alreadySent (openid, date, time, type) {
-  const result = await reminderLogs.where({ openid, date, time, type }).limit(1).get()
-  return result.data.length > 0
+function reminderLogId (openid, date, time, type) {
+  return crypto.createHash('sha256').update([openid, date, time, type].join('\u001f')).digest('hex')
 }
 
-async function markSent (setting, date, type, time) {
-  await reminderLogs.add({
+async function runInTransaction (work) {
+  const transaction = await db.startTransaction()
+  try {
+    const result = await work(transaction)
+    await transaction.commit()
+    return result
+  } catch (error) {
+    await transaction.rollback().catch(() => {})
+    throw error
+  }
+}
+
+async function claimReminder (setting, date, time, type) {
+  const id = reminderLogId(setting.openid, date, time, type)
+  const now = Date.now()
+  return runInTransaction(async transaction => {
+    const existing = await transaction.collection('reminder_logs').doc(id).get().catch(() => null)
+    const previous = existing?.data
+    if (previous?.status === 'sent') return { claimed: false, id }
+    if (previous?.status === 'sending' && now - Number(previous.claimedAt || 0) < reminderClaimTtl) {
+      return { claimed: false, id }
+    }
+
+    // Old log rows had random ids. Honor them during the migration so a deploy cannot resend one.
+    const legacy = await transaction.collection('reminder_logs')
+      .where({ openid: setting.openid, date, time, type })
+      .limit(1)
+      .get()
+    const legacyLog = legacy.data[0]
+    if (legacyLog && legacyLog._id !== id && legacyLog.status !== 'failed') return { claimed: false, id }
+
+    await transaction.collection('reminder_logs').doc(id).set({
+      data: {
+        ...(previous || {}),
+        familyId: setting.familyId,
+        openid: setting.openid,
+        date,
+        time,
+        type,
+        status: 'sending',
+        claimedAt: now,
+        attemptCount: Number(previous?.attemptCount || 0) + 1,
+        createdAt: previous?.createdAt || now,
+        updatedAt: now
+      }
+    })
+    return { claimed: true, id }
+  })
+}
+
+async function markReminderResult (id, status, error) {
+  const now = Date.now()
+  await reminderLogs.doc(id).update({
     data: {
-      familyId: setting.familyId,
-      openid: setting.openid,
-      date,
-      time,
-      type,
-      createdAt: Date.now()
+      status,
+      sentAt: status === 'sent' ? now : undefined,
+      failedAt: status === 'failed' ? now : undefined,
+      failureReason: status === 'failed' ? String(error?.message || error || '发送失败').slice(0, 120) : undefined,
+      updatedAt: now
     }
   })
 }
@@ -85,26 +185,32 @@ async function markSent (setting, date, type, time) {
 async function markOneTimeReminderStatus (setting, reminderId, status, error) {
   if (!setting?._id || !reminderId) return
   const now = Date.now()
-  const oneTimeReminders = oneTimeRemindersFor(setting).map(reminder => reminder.id === reminderId
-    ? {
-        ...reminder,
-        status,
-        sentAt: status === 'sent' ? now : reminder.sentAt,
-        failedAt: status === 'failed' ? now : undefined,
-        failureReason: status === 'failed' ? String(error?.message || error || '发送失败').slice(0, 80) : undefined
-      }
-    : reminder)
-  await reminderSettings.doc(setting._id).update({ data: { oneTimeReminders, updatedAt: now } })
+  const oneTimeReminders = await runInTransaction(async transaction => {
+    const current = await transaction.collection('reminder_settings').doc(setting._id).get()
+    const next = oneTimeRemindersFor(current.data).map(reminder => reminder.id === reminderId
+      ? {
+          ...reminder,
+          status,
+          sentAt: status === 'sent' ? now : reminder.sentAt,
+          failedAt: status === 'failed' ? now : undefined,
+          failureReason: status === 'failed' ? String(error?.message || error || '发送失败').slice(0, 80) : undefined
+        }
+      : reminder)
+    await transaction.collection('reminder_settings').doc(setting._id).update({
+      data: { oneTimeReminders: next, updatedAt: now }
+    })
+    return next
+  })
   setting.oneTimeReminders = oneTimeReminders
 }
 
-async function familyName (familyId) {
-  if (!familyId) return '宝宝'
+async function familyDetails (familyId) {
+  if (!familyId) return {}
   try {
     const result = await families.doc(familyId).get()
-    return result.data.babyName || '宝宝'
+    return result.data || {}
   } catch {
-    return '宝宝'
+    return {}
   }
 }
 
@@ -113,10 +219,6 @@ function parseFeedTimestamp (record) {
   const time = record?.time || ''
   if (!date || !time) return 0
   return new Date(`${date}T${time}:00+08:00`).getTime()
-}
-
-function recordTimeKey (record) {
-  return `${record?.date || ''} ${record?.time || ''}`
 }
 
 function formatDurationFromLast (lastTimestamp, currentTimestamp) {
@@ -163,32 +265,14 @@ async function latestMedicineRecord (familyId) {
 
 async function latestRecord (familyId, type) {
   if (!familyId) return null
-  let latest = null
-  let offset = 0
-
-  while (true) {
-    const result = await records
-      .where({ familyId, type })
-      .skip(offset)
-      .limit(pageSize)
-      .get()
-
-    for (const record of result.data) {
-      if (!latest) {
-        latest = record
-        continue
-      }
-      const timeOrder = recordTimeKey(record).localeCompare(recordTimeKey(latest))
-      if (timeOrder > 0 || (timeOrder === 0 && Number(record.createdAt || 0) > Number(latest.createdAt || 0))) {
-        latest = record
-      }
-    }
-
-    if (result.data.length < pageSize) break
-    offset += pageSize
-  }
-
-  return latest
+  const result = await records
+    .where({ familyId, type })
+    .orderBy('date', 'desc')
+    .orderBy('time', 'desc')
+    .orderBy('createdAt', 'desc')
+    .limit(1)
+    .get()
+  return result.data[0] || null
 }
 
 function resolveTemplateId (setting, type) {
@@ -212,56 +296,146 @@ function medicineDoseLabel (record) {
   return '按医嘱'
 }
 
+function isValidTime (time) {
+  const match = String(time || '').match(/^(\d{1,2}):(\d{2})$/)
+  if (!match) return false
+  const hour = Number(match[1])
+  const minute = Number(match[2])
+  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59
+}
+
+function activeMedicinePlans (family, today) {
+  const plans = Array.isArray(family?.careData?.medicinePlans) ? family.careData.medicinePlans : []
+  return plans.filter(plan => {
+    if (!plan || !plan.enabled || !plan.id) return false
+    if (plan.startDate && String(plan.startDate) > today) return false
+    if (plan.endDate && String(plan.endDate) < today) return false
+    return true
+  })
+}
+
+function medicinePlanOptions (plan) {
+  const dosage = String(plan.dosage || '').trim()
+  const unit = String(plan.unit || '').trim()
+  return {
+    logType: `plan:${String(plan.id)}`,
+    title: String(plan.name || '按时用药'),
+    dose: dosage ? `${dosage}${unit}` : '按医嘱',
+    note: String(plan.note || (plan.route ? `给药方式：${plan.route}` : '记得按时服药'))
+  }
+}
+
+function medicinePlanReminderEntries (family, setting, today, currentTimestamp, nowMinutes) {
+  const plans = activeMedicinePlans(family, today).filter(plan => plan.frequencyMode !== 'as-needed')
+  if (plans.length === 0) return { hasScheduledPlans: false, entries: [] }
+
+  const entries = []
+  for (const plan of plans) {
+    const fallbackTime = reminderTimeFor(setting, 'medicine')
+    const scheduleTimes = Array.from(new Set((Array.isArray(plan.scheduleTimes) ? plan.scheduleTimes : [])
+      .map(time => String(time || ''))
+      .filter(isValidTime)))
+    const firstTime = scheduleTimes[0] || fallbackTime
+
+    if (plan.frequencyMode === 'interval') {
+      const intervalHours = Math.max(1, Math.min(168, Number(plan.intervalHours) || 24))
+      const anchorDate = String(plan.startDate || today)
+      const anchor = Date.parse(`${anchorDate}T${firstTime}:00+08:00`)
+      if (!Number.isFinite(anchor) || currentTimestamp < anchor) continue
+      const intervalMs = intervalHours * 60 * 60 * 1000
+      const dueAt = anchor + Math.floor((currentTimestamp - anchor) / intervalMs) * intervalMs
+      if (currentTimestamp - dueAt >= 0 && currentTimestamp - dueAt < 5 * 60 * 1000) {
+        const label = timeLabelFromTimestamp(dueAt)
+        entries.push({ date: label.slice(0, 10), time: label.slice(11), options: medicinePlanOptions(plan) })
+      }
+      continue
+    }
+
+    const frequency = Math.max(1, Math.min(8, Number(plan.dailyFrequency) || scheduleTimes.length || 1))
+    const times = (scheduleTimes.length > 0 ? scheduleTimes : [fallbackTime]).slice(0, frequency)
+    for (const time of times) {
+      if (isDueTime(time, nowMinutes)) {
+        entries.push({ date: today, time, options: medicinePlanOptions(plan) })
+      }
+    }
+  }
+  return { hasScheduledPlans: true, entries }
+}
+
 async function sendFeedReminder (setting, nowLabel, today, currentTimestamp, babyName, reminderTime, options = {}) {
   const templateId = resolveTemplateId(setting, 'feed')
-  if (!templateId || !setting.items?.feed) return { skipped: true }
+  if (!templateId || !setting.items?.feed || !hasReminderSubscription(setting, 'feed')) return { skipped: true, reason: 'unavailable' }
   const logType = options.logType || 'feed'
-  if (await alreadySent(setting.openid, today, reminderTime, logType)) return { skipped: true }
+  const claim = await claimReminder(setting, today, reminderTime, logType)
+  if (!claim.claimed) return { skipped: true, reason: 'claimed' }
 
-  const lastFeed = await latestFeedRecord(setting.familyId)
-  const lastFeedTimestamp = parseFeedTimestamp(lastFeed)
-  const lastTime = lastFeed ? `${lastFeed.date} ${lastFeed.time}` : nowLabel
-  await cloud.openapi.subscribeMessage.send({
-    touser: setting.openid,
-    templateId,
-    page: 'pages/index/index',
-    miniprogramState: resolveMiniprogramState(),
-    data: {
-      time1: { value: lastTime },
-      thing2: { value: formatDurationFromLast(lastFeedTimestamp, currentTimestamp).slice(0, 20) },
-      character_string3: { value: feedAmountLabel(lastFeed).slice(0, 32) },
-      phrase4: { value: feedTypeLabel(lastFeed).slice(0, 10) },
-      thing5: { value: String(options.title || `${babyName}该喂奶啦，记得记录宝宝状态`).slice(0, 20) }
-    }
-  })
-  await markSent(setting, today, logType, reminderTime)
-  return { skipped: false }
+  try {
+    const lastFeed = await latestFeedRecord(setting.familyId)
+    const lastFeedTimestamp = parseFeedTimestamp(lastFeed)
+    const lastTime = lastFeed ? `${lastFeed.date} ${lastFeed.time}` : nowLabel
+    await cloud.openapi.subscribeMessage.send({
+      touser: setting.openid,
+      templateId,
+      page: 'pages/index/index',
+      miniprogramState: resolveMiniprogramState(),
+      data: {
+        time1: { value: lastTime },
+        thing2: { value: formatDurationFromLast(lastFeedTimestamp, currentTimestamp).slice(0, 20) },
+        character_string3: { value: feedAmountLabel(lastFeed).slice(0, 32) },
+        phrase4: { value: feedTypeLabel(lastFeed).slice(0, 10) },
+        thing5: { value: String(options.title || `${babyName}该喂奶啦，记得记录宝宝状态`).slice(0, 20) }
+      }
+    })
+    await consumeReminderSubscription(setting, 'feed').catch(error => {
+      console.error('喂奶订阅授权状态更新失败', error)
+    })
+    await markReminderResult(claim.id, 'sent').catch(error => {
+      // The user has already received the message. Keep the claim instead of reopening a retry window.
+      console.error('提醒已发送但日志状态更新失败', error)
+    })
+    return { skipped: false }
+  } catch (error) {
+    await markReminderResult(claim.id, 'failed', error).catch(() => {})
+    throw error
+  }
 }
 
 async function sendMedicineReminder (setting, nowLabel, today, babyName, reminderTime, options = {}) {
   const templateId = resolveTemplateId(setting, 'medicine')
-  if (!templateId || !setting.items?.medicine) return { skipped: true }
+  if (!templateId || !setting.items?.medicine || !hasReminderSubscription(setting, 'medicine')) return { skipped: true, reason: 'unavailable' }
   const logType = options.logType || 'medicine'
-  if (await alreadySent(setting.openid, today, reminderTime, logType)) return { skipped: true }
+  const claim = await claimReminder(setting, today, reminderTime, logType)
+  if (!claim.claimed) return { skipped: true, reason: 'claimed' }
 
-  const lastMedicine = await latestMedicineRecord(setting.familyId)
-  const medicineName = String(options.title || lastMedicine?.meta?.name || '按医嘱用药')
-  const dose = medicineDoseLabel(lastMedicine)
-  await cloud.openapi.subscribeMessage.send({
-    touser: setting.openid,
-    templateId,
-    page: 'pages/medicine/index',
-    miniprogramState: resolveMiniprogramState(),
-    data: {
-      thing1: { value: medicineName.slice(0, 20) },
-      time2: { value: nowLabel },
-      thing3: { value: dose.slice(0, 20) },
-      thing6: { value: babyName.slice(0, 20) },
-      thing5: { value: String(options.note || lastMedicine?.note || '记得按时服药').slice(0, 20) }
-    }
-  })
-  await markSent(setting, today, logType, reminderTime)
-  return { skipped: false }
+  try {
+    const lastMedicine = await latestMedicineRecord(setting.familyId)
+    const medicineName = String(options.title || lastMedicine?.meta?.name || '按医嘱用药')
+    const dose = String(options.dose || medicineDoseLabel(lastMedicine))
+    await cloud.openapi.subscribeMessage.send({
+      touser: setting.openid,
+      templateId,
+      page: 'pages/medicine/index',
+      miniprogramState: resolveMiniprogramState(),
+      data: {
+        thing1: { value: medicineName.slice(0, 20) },
+        time2: { value: nowLabel },
+        thing3: { value: dose.slice(0, 20) },
+        thing6: { value: babyName.slice(0, 20) },
+        thing5: { value: String(options.note || lastMedicine?.note || '记得按时服药').slice(0, 20) }
+      }
+    })
+    await consumeReminderSubscription(setting, 'medicine').catch(error => {
+      console.error('用药订阅授权状态更新失败', error)
+    })
+    await markReminderResult(claim.id, 'sent').catch(error => {
+      // The user has already received the message. Keep the claim instead of reopening a retry window.
+      console.error('提醒已发送但日志状态更新失败', error)
+    })
+    return { skipped: false }
+  } catch (error) {
+    await markReminderResult(claim.id, 'failed', error).catch(() => {})
+    throw error
+  }
 }
 
 async function sendOneTimeReminder (setting, reminder, currentTimestamp, babyName) {
@@ -277,7 +451,12 @@ async function sendOneTimeReminder (setting, reminder, currentTimestamp, babyNam
     const result = reminder.type === 'feed'
       ? await sendFeedReminder(setting, scheduledLabel, scheduledDate, currentTimestamp, babyName, reminderTime, options)
       : await sendMedicineReminder(setting, scheduledLabel, scheduledDate, babyName, reminderTime, options)
-    if (!result.skipped) await markOneTimeReminderStatus(setting, reminder.id, 'sent')
+    if (!result.skipped) {
+      await markOneTimeReminderStatus(setting, reminder.id, 'sent').catch(error => {
+        console.error('一次性提醒已发送但状态更新失败', error)
+      })
+    }
+    if (result.reason === 'unavailable') await markOneTimeReminderStatus(setting, reminder.id, 'failed', '订阅提醒未启用')
     return result
   } catch (error) {
     await markOneTimeReminderStatus(setting, reminder.id, 'failed', error).catch(() => {})
@@ -286,34 +465,54 @@ async function sendOneTimeReminder (setting, reminder, currentTimestamp, babyNam
 }
 
 async function sendReminder (setting, nowLabel, today, currentTimestamp, nowMinutes) {
-  const babyName = await familyName(setting.familyId)
+  const family = await familyDetails(setting.familyId)
+  const babyName = family.babyName || '宝宝'
   const tasks = []
   const feedTime = reminderTimeFor(setting, 'feed')
   const medicineTime = reminderTimeFor(setting, 'medicine')
   if (setting.dailyEnabled !== false && setting.items?.feed && isDueTime(feedTime, nowMinutes)) {
-    tasks.push(sendFeedReminder(setting, nowLabel, today, currentTimestamp, babyName, feedTime))
+    tasks.push(() => sendFeedReminder(setting, nowLabel, today, currentTimestamp, babyName, feedTime))
   }
-  if (setting.dailyEnabled !== false && setting.items?.medicine && isDueTime(medicineTime, nowMinutes)) {
-    tasks.push(sendMedicineReminder(setting, nowLabel, today, babyName, medicineTime))
+  if (setting.dailyEnabled !== false && setting.items?.medicine) {
+    const planned = medicinePlanReminderEntries(family, setting, today, currentTimestamp, nowMinutes)
+    if (planned.hasScheduledPlans) {
+      planned.entries.forEach(entry => {
+        tasks.push(() => sendMedicineReminder(setting, `${entry.date} ${entry.time}`, entry.date, babyName, entry.time, entry.options))
+      })
+    } else if (isDueTime(medicineTime, nowMinutes)) {
+      tasks.push(() => sendMedicineReminder(setting, nowLabel, today, babyName, medicineTime))
+    }
   }
   for (const reminder of oneTimeRemindersFor(setting)) {
     if (isDueOneTimeReminder(reminder.scheduledAt, currentTimestamp)) {
-      tasks.push(sendOneTimeReminder(setting, reminder, currentTimestamp, babyName))
+      tasks.push(() => sendOneTimeReminder(setting, reminder, currentTimestamp, babyName))
     }
   }
-  if (tasks.length === 0) return { sent: 0, skipped: 0, due: 0 }
-  const results = await Promise.all(tasks)
+  if (tasks.length === 0) return { sent: 0, skipped: 0, failed: 0, due: 0 }
+
+  const results = []
+  for (const task of tasks) {
+    try {
+      results.push({ status: 'fulfilled', value: await task() })
+    } catch (reason) {
+      results.push({ status: 'rejected', reason })
+    }
+  }
   return results.reduce((summary, result) => {
-    if (result.skipped) summary.skipped += 1
-    else summary.sent += 1
     summary.due += 1
+    if (result.status === 'rejected') summary.failed += 1
+    else if (result.value.skipped) summary.skipped += 1
+    else summary.sent += 1
     return summary
-  }, { sent: 0, skipped: 0, due: 0 })
+  }, { sent: 0, skipped: 0, failed: 0, due: 0 })
 }
 
-exports.main = async (event = {}) => {
-  const currentTimestamp = event.now ? new Date(event.now).getTime() : Date.now()
-  const now = chinaNow(event.now)
+exports.main = async () => {
+  const { OPENID } = cloud.getWXContext()
+  if (OPENID) throw new Error('提醒任务只能由云端定时触发器执行')
+
+  const currentTimestamp = Date.now()
+  const now = chinaNow()
   const nowMinutes = now.getUTCHours() * 60 + now.getUTCMinutes()
   const today = dateKey(now)
   const nowLabel = `${today} ${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}`
@@ -323,8 +522,7 @@ exports.main = async (event = {}) => {
   while (true) {
     const result = await reminderSettings
       .where({
-        enabled: true,
-        subscribeAccepted: true
+        enabled: true
       })
       .skip(offset)
       .limit(pageSize)
@@ -344,10 +542,16 @@ exports.main = async (event = {}) => {
 
   for (const setting of allSettings) {
     try {
-      const sent = await sendReminder(setting, nowLabel, today, currentTimestamp, nowMinutes)
-      summary.due += sent.due
-      summary.skipped += sent.skipped
-      summary.sent += sent.sent
+      if (!await isActiveFamilyMember(setting)) {
+        if (setting._id) await reminderSettings.doc(setting._id).remove().catch(() => {})
+        summary.skipped += 1
+        continue
+      }
+      const result = await sendReminder(setting, nowLabel, today, currentTimestamp, nowMinutes)
+      summary.due += result.due
+      summary.skipped += result.skipped
+      summary.sent += result.sent
+      summary.failed += result.failed
     } catch (error) {
       console.error('发送订阅提醒失败', setting._id, error)
       summary.failed += 1

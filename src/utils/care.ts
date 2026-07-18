@@ -33,6 +33,14 @@ export type GrowthRecord = {
 export type CareData = {
   medicinePlans: MedicinePlan[]
   growthRecords: GrowthRecord[]
+  updatedAt: number
+}
+
+export type CareSyncResult = {
+  ok: boolean
+  data: CareData
+  conflict?: boolean
+  error?: string
 }
 
 export const careDataStorageKey = 'baby-care-data'
@@ -41,7 +49,8 @@ export function getCareData (): CareData {
   const saved = Taro.getStorageSync<Partial<CareData>>(careDataStorageKey)
   return {
     medicinePlans: Array.isArray(saved?.medicinePlans) ? saved.medicinePlans : [],
-    growthRecords: Array.isArray(saved?.growthRecords) ? saved.growthRecords.sort((a, b) => b.date.localeCompare(a.date)) : []
+    growthRecords: Array.isArray(saved?.growthRecords) ? saved.growthRecords.sort((a, b) => b.date.localeCompare(a.date)) : [],
+    updatedAt: Number(saved?.updatedAt) || 0
   }
 }
 
@@ -53,11 +62,11 @@ export function getMedicinePlans () {
   return getCareData().medicinePlans.filter(plan => plan.enabled)
 }
 
-export function saveMedicinePlans (medicinePlans: MedicinePlan[]) {
+export async function saveMedicinePlans (medicinePlans: MedicinePlan[]): Promise<CareSyncResult> {
   const next = { ...getCareData(), medicinePlans }
-  saveCareData(next)
-  void syncCareDataToCloud(next)
-  return next
+  const result = await syncCareDataToCloud(next)
+  if (result.ok || result.conflict) saveCareData(result.data)
+  return result
 }
 
 export function medicinePlanDailyTarget (plan: MedicinePlan) {
@@ -79,6 +88,19 @@ function dateAtStartOfDay (date: string) {
   return Number.isNaN(value.getTime()) ? null : value
 }
 
+function dateAtTime (date: string, time: string, endOfDay = false) {
+  const base = dateAtStartOfDay(date)
+  if (!base) return null
+  const [hour, minute] = String(time || '').split(':').map(Number)
+  base.setHours(
+    endOfDay ? 23 : Number.isFinite(hour) ? hour : 0,
+    endOfDay ? 59 : Number.isFinite(minute) ? minute : 0,
+    endOfDay ? 59 : 0,
+    endOfDay ? 999 : 0
+  )
+  return base
+}
+
 export function medicinePlanOverallProgress (plan: MedicinePlan, records: BabyRecord[] = getRecords()) {
   const recorded = records.filter(record => record.type === 'medicine' && String(record.meta?.planId || '') === plan.id && (!plan.startDate || record.date >= plan.startDate) && (!plan.endDate || record.date <= plan.endDate)).length
   if (!plan.startDate || !plan.endDate || plan.frequencyMode === 'as-needed') {
@@ -90,7 +112,14 @@ export function medicinePlanOverallProgress (plan: MedicinePlan, records: BabyRe
 
   const days = Math.floor((end.getTime() - start.getTime()) / (24 * 60 * 60 * 1000)) + 1
   const total = plan.frequencyMode === 'interval'
-    ? Math.max(1, Math.floor(((days - 1) * 24) / Math.max(1, Number(plan.intervalHours) || 24)) + 1)
+    ? (() => {
+        const firstTime = Array.isArray(plan.scheduleTimes) ? plan.scheduleTimes[0] || '00:00' : '00:00'
+        const startsAt = dateAtTime(plan.startDate, firstTime)
+        const endsAt = dateAtTime(plan.endDate, '', true)
+        if (!startsAt || !endsAt || endsAt < startsAt) return 0
+        const intervalMs = Math.max(1, Number(plan.intervalHours) || 24) * 60 * 60 * 1000
+        return Math.max(1, Math.floor((endsAt.getTime() - startsAt.getTime()) / intervalMs) + 1)
+      })()
     : days * medicinePlanDailyTarget(plan)
   return { recorded, total, percentage: Math.min(100, Math.round((recorded / total) * 100)), hasTotal: true }
 }
@@ -100,8 +129,13 @@ function normalizeCareData (value: Partial<CareData> | null | undefined): CareDa
     medicinePlans: Array.isArray(value?.medicinePlans) ? value.medicinePlans : [],
     growthRecords: Array.isArray(value?.growthRecords)
       ? value.growthRecords.sort((a, b) => b.date.localeCompare(a.date))
-      : []
+      : [],
+    updatedAt: Number(value?.updatedAt) || 0
   }
+}
+
+function errorMessage (error: unknown) {
+  return error instanceof Error ? error.message : String(error || '未知错误')
 }
 
 export async function fetchCareDataFromCloud (): Promise<CareData | null> {
@@ -122,32 +156,47 @@ export async function fetchCareDataFromCloud (): Promise<CareData | null> {
   }
 }
 
-export async function syncCareDataToCloud (data: CareData) {
+export async function syncCareDataToCloud (data: CareData): Promise<CareSyncResult> {
   const family = getCachedFamily()
-  if (!family?.cloudReady || !family.id || !initCloud()) return false
+  if (!family?.cloudReady || !family.id || !initCloud()) {
+    return { ok: false, data, error: '云端家庭尚未连接' }
+  }
 
   try {
-    await callCloudFunction('family', {
+    const response = await callCloudFunction<{ ok?: boolean, conflict?: boolean, careData?: Partial<CareData> }>('family', {
       action: 'saveCareData',
       familyId: family.id,
-      careData: normalizeCareData(data)
+      careData: normalizeCareData(data),
+      expectedUpdatedAt: data.updatedAt
     })
-    return true
+    const next = normalizeCareData(response.careData || data)
+    if (response.conflict) return { ok: false, conflict: true, data: next }
+    if (response.ok === false) return { ok: false, data: next, error: '云端未确认保存' }
+    return { ok: true, data: next }
   } catch (error) {
     console.warn('同步家庭照护数据失败', error)
-    return false
+    return { ok: false, data, error: errorMessage(error) }
   }
 }
 
-export async function clearCareDataFromCloud () {
+export async function clearCareDataFromCloud (): Promise<CareSyncResult> {
   const family = getCachedFamily()
-  if (!family?.cloudReady || !family.id || !initCloud()) return false
+  const local = getCareData()
+  if (!family?.cloudReady || !family.id || !initCloud()) {
+    return { ok: false, data: local, error: '云端家庭尚未连接' }
+  }
 
   try {
-    await callCloudFunction('family', { action: 'clearCareData', familyId: family.id })
-    return true
+    const response = await callCloudFunction<{ ok?: boolean, careData?: Partial<CareData> }>('family', {
+      action: 'clearCareData',
+      familyId: family.id
+    })
+    const data = normalizeCareData(response.careData)
+    if (response.ok === false) return { ok: false, data, error: '云端未确认清除' }
+    saveCareData(data)
+    return { ok: true, data }
   } catch (error) {
     console.warn('清除家庭照护数据失败', error)
-    return false
+    return { ok: false, data: local, error: errorMessage(error) }
   }
 }

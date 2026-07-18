@@ -54,6 +54,10 @@ export default function SleepPage () {
     const saved = editingRecord
       ? await updateRecord(editingRecord.id, nextRecord)
       : await saveRecord(nextRecord)
+    if (!saved) {
+      Taro.showToast({ title: '记录已被其他成员修改，请刷新后重试', icon: 'none' })
+      return
+    }
     if (editingRecord) {
       Taro.showToast({ title: '已更新', icon: 'success' })
     } else {

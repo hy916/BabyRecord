@@ -23,6 +23,7 @@ export type ReminderSettings = {
   times: Partial<Record<RecordType, string>>
   items: Record<RecordType, boolean>
   subscribeAccepted?: boolean
+  subscriptionTypes?: Partial<Record<'feed' | 'medicine', boolean>>
   oneTimeReminders?: OneTimeReminder[]
 }
 
@@ -48,6 +49,7 @@ export function createDefaultReminderSettings (): ReminderSettings {
       medicine: '20:00'
     },
     subscribeAccepted: false,
+    subscriptionTypes: {},
     oneTimeReminders: [],
     items: {
       feed: true,
@@ -68,6 +70,16 @@ export function normalizeReminderSettings (saved?: Partial<ReminderSettings>): R
   const defaults = createDefaultReminderSettings()
   const fallbackTime = saved?.time || defaults.time
   const savedTimes = saved?.times || {}
+  const items = {
+    ...defaults.items,
+    ...(saved?.items || {})
+  }
+  const rawSubscriptionTypes = saved?.subscriptionTypes || {}
+  const legacyAccepted = Boolean(saved?.subscribeAccepted)
+  const subscriptionTypes = {
+    feed: rawSubscriptionTypes.feed === undefined ? legacyAccepted && Boolean(items.feed) : Boolean(rawSubscriptionTypes.feed),
+    medicine: rawSubscriptionTypes.medicine === undefined ? legacyAccepted && Boolean(items.medicine) : Boolean(rawSubscriptionTypes.medicine)
+  }
   return {
     enabled: Boolean(saved?.enabled),
     dailyEnabled: saved?.dailyEnabled === undefined ? Boolean(saved?.enabled) : Boolean(saved.dailyEnabled),
@@ -78,7 +90,8 @@ export function normalizeReminderSettings (saved?: Partial<ReminderSettings>): R
       medicine: savedTimes.medicine || fallbackTime,
       ...savedTimes
     },
-    subscribeAccepted: Boolean(saved?.subscribeAccepted),
+    subscribeAccepted: subscriptionTypes.feed || subscriptionTypes.medicine,
+    subscriptionTypes,
     oneTimeReminders: Array.isArray(saved?.oneTimeReminders)
       ? saved.oneTimeReminders
         .filter((item): item is OneTimeReminder => Boolean(item?.id) && (item.type === 'feed' || item.type === 'medicine') && Number.isFinite(Number(item.scheduledAt)))
@@ -94,11 +107,21 @@ export function normalizeReminderSettings (saved?: Partial<ReminderSettings>): R
           failureReason: String(item.failureReason || '').slice(0, 80) || undefined
         }))
       : [],
-    items: {
-      ...defaults.items,
-      ...(saved?.items || {})
-    }
+    items
   }
+}
+
+export function grantReminderSubscriptions (settings: ReminderSettings, types: Array<'feed' | 'medicine'>): ReminderSettings {
+  const current = normalizeReminderSettings(settings)
+  const subscriptionTypes = { ...current.subscriptionTypes }
+  types.forEach(type => {
+    subscriptionTypes[type] = true
+  })
+  return normalizeReminderSettings({
+    ...current,
+    subscriptionTypes,
+    subscribeAccepted: types.length > 0 || current.subscribeAccepted
+  })
 }
 
 export function getReminderSettings () {
@@ -184,7 +207,7 @@ export async function requestReminderSubscription (types: RecordType[] = ['feed'
   }
 }
 
-export function saveFeedingReminderSettings (time: string, subscribeAccepted = true) {
+export async function saveFeedingReminderSettings (time: string, subscribeAccepted = true): Promise<ReminderSettings | null> {
   const current = getReminderSettings()
   const next = normalizeReminderSettings({
     ...current,
@@ -196,16 +219,21 @@ export function saveFeedingReminderSettings (time: string, subscribeAccepted = t
       feed: time || current.times.feed || current.time
     },
     subscribeAccepted,
+    subscriptionTypes: {
+      ...current.subscriptionTypes,
+      feed: subscribeAccepted
+    },
     items: {
       ...current.items,
       feed: true
     }
   })
-  saveReminderSettings(next)
   const family = Taro.getStorageSync<FamilyInfo>(familyStorageKey)
   if (family?.cloudReady && family.id) {
-    void syncReminderSettingsToCloud(family.id, next)
+    const synced = await syncReminderSettingsToCloud(family.id, next)
+    if (!synced) return null
   }
+  saveReminderSettings(next)
   return next
 }
 
@@ -213,8 +241,7 @@ export async function enableFeedingReminderSubscription (time?: string) {
   const accepted = await requestReminderSubscription(['feed'])
   if (!accepted) return false
 
-  saveFeedingReminderSettings(time || getReminderSettings().time, true)
-  return true
+  return Boolean(await saveFeedingReminderSettings(time || getReminderSettings().time, true))
 }
 
 export async function scheduleOneTimeReminder (input: Omit<OneTimeReminder, 'id' | 'createdAt'>) {
@@ -230,20 +257,20 @@ export async function scheduleOneTimeReminder (input: Omit<OneTimeReminder, 'id'
     createdAt: Date.now(),
     status: 'pending'
   }
-  const next = normalizeReminderSettings({
+  const next = grantReminderSubscriptions({
     ...current,
     enabled: true,
     dailyEnabled: current.dailyEnabled,
-    subscribeAccepted: true,
     items: { ...current.items, [reminder.type]: true },
     oneTimeReminders: [
       ...(current.oneTimeReminders || []).filter(item => item.scheduledAt > Date.now() - 24 * 60 * 60 * 1000),
       reminder
     ]
-  })
-  saveReminderSettings(next)
-
+  }, [reminder.type])
   const family = Taro.getStorageSync<FamilyInfo>(familyStorageKey)
   if (!family?.cloudReady || !family.id) return false
-  return syncReminderSettingsToCloud(family.id, next)
+  const synced = await syncReminderSettingsToCloud(family.id, next)
+  if (!synced) return false
+  saveReminderSettings(next)
+  return true
 }

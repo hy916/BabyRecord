@@ -63,7 +63,11 @@ export function confirmDeleteRecord (record: BabyRecord, afterDelete = backAfter
     confirmColor: '#f75b9c',
     success: result => {
       if (!result.confirm) return
-      void deleteRecord(record.id).then(() => {
+      void deleteRecord(record.id).then(deleted => {
+        if (!deleted) {
+          Taro.showToast({ title: '记录已被其他成员修改，请刷新后重试', icon: 'none' })
+          return
+        }
         Taro.showToast({ title: '已删除', icon: 'success' })
         afterDelete()
       })

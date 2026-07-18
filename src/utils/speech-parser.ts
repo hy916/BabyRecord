@@ -157,8 +157,11 @@ function parseCalendarDate (text: string): Date | null {
   const now = new Date()
   const currentDay = now.getDay()
   const prefix = weekdayMatch[1] || ''
-  const weekOffset = prefix === '上' ? -7 : prefix === '下' ? 7 : 0
-  return dateWithOffset(targetDay - currentDay + weekOffset)
+  let dayOffset = targetDay - currentDay
+  if (!prefix && dayOffset < 0) dayOffset += 7
+  if (prefix === '上') dayOffset -= 7
+  if (prefix === '下') dayOffset += 7
+  return dateWithOffset(dayOffset)
 }
 
 function parseDateReference (text: string) {
@@ -292,6 +295,13 @@ function extractNumbers (text: string): number[] {
   return Array.from(chineseMatches).map(m => chineseNumberToValue(m[1]))
 }
 
+function extractQuantityNumbers (text: string): number[] {
+  const withoutDateTime = text
+    .replace(/(?:大前天|前天|昨天|昨晚|今天|明天|后天|今晚|今早|明早|明晚|(?:上|下|本|这)?(?:周|星期|礼拜)[一二三四五六日天])?(?:凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|昨晚)?(?:\d{1,2}|[零〇一二两三四五六七八九十]+)(?:[:：]|点|时)(?:\d{1,2}|[零〇一二两三四五六七八九十]+|半)?(?:整|分)?/g, ' ')
+    .replace(new RegExp(`(?:半|${spokenNumberPattern})(?:个)?(?:小时|分钟|分)[前后]`, 'g'), ' ')
+  return extractNumbers(withoutDateTime)
+}
+
 function parseFeed (text: string): Record<string, string> {
   const params: Record<string, string> = {}
 
@@ -300,7 +310,7 @@ function parseFeed (text: string): Record<string, string> {
   else if (text.includes('奶粉') || text.includes('配方奶') || text.includes('冲奶') || text.includes('泡奶')) params.tab = 'formula'
   else params.tab = 'formula'
 
-  const nums = extractNumbers(text)
+  const nums = extractQuantityNumbers(text)
 
   if (params.tab === 'breast') {
     const leftMatch = text.match(/左(?:侧|边)?(?:亲喂|直接喂|喂了?)?\s*(\d+|[零〇一二两三四五六七八九十百千]+)\s*(?:分钟|分)/)

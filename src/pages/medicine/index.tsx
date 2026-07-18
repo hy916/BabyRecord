@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Input, Picker, ScrollView, Switch, Text, View } from '@tarojs/components'
 import Taro, { useDidShow, useRouter } from '@tarojs/taro'
 import { Card, DateTimeRow, NoteCard, PageShell, SelectRow } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
-import { DateTimeValue, saveRecord, todayValue, updateRecord } from '../../utils/records'
-import { fetchCareDataFromCloud, getMedicinePlans, medicinePlanDailyTarget, medicinePlanOverallProgress, medicinePlanProgress, saveMedicinePlans, type MedicinePlan } from '../../utils/care'
+import { DateTimeValue, fetchRecordsFromCloud, getRecords, saveRecord, todayValue, updateRecord, watchFamilyRecords } from '../../utils/records'
+import { fetchCareDataFromCloud, getCareData, getMedicinePlans, medicinePlanDailyTarget, medicinePlanOverallProgress, medicinePlanProgress, saveMedicinePlans, type MedicinePlan } from '../../utils/care'
+import { getCachedFamily } from '../../utils/family'
 import { useAppShare } from '../../utils/app-share'
 import { dateTimeFromVoiceParams } from '../../utils/voice-date-time'
 import './index.scss'
@@ -82,6 +83,7 @@ export default function MedicinePage () {
   const voiceParams = !editingRecord ? router.params : {}
   const voiceDateTime = dateTimeFromVoiceParams(voiceParams)
   const [plans, setPlans] = useState(getMedicinePlans)
+  const [planRecords, setPlanRecords] = useState(getRecords)
   const initialPlan = plans.find(plan => plan.id === String(editingRecord?.meta?.planId || '')) || (plans.length === 1 && !editingRecord ? plans[0] : undefined)
   const initialDose = splitDose(initialPlan?.dosage || '', initialPlan?.unit)
   const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : voiceDateTime)
@@ -94,9 +96,13 @@ export default function MedicinePage () {
   const [showPlanManager, setShowPlanManager] = useState(false)
   const [planEditor, setPlanEditor] = useState<PlanDraft | null>(null)
   const isEditing = Boolean(editingRecord)
+  const family = getCachedFamily()
+  const familyId = family?.cloudReady ? family.id : ''
+  // Medication plans are shared care data: any active family member can maintain them.
+  const canManagePlans = Boolean(family?.cloudReady && family.members.some(member => member.isSelf))
   const selectedPlan = plans.find(plan => plan.id === planChoice)
-  const progress = useMemo(() => selectedPlan ? medicinePlanProgress(selectedPlan, time.date) : null, [selectedPlan, time.date])
-  const overallProgress = useMemo(() => selectedPlan ? medicinePlanOverallProgress(selectedPlan) : null, [selectedPlan])
+  const progress = useMemo(() => selectedPlan ? medicinePlanProgress(selectedPlan, time.date, planRecords) : null, [selectedPlan, time.date, planRecords])
+  const overallProgress = useMemo(() => selectedPlan ? medicinePlanOverallProgress(selectedPlan, planRecords) : null, [selectedPlan, planRecords])
 
   const applyPlan = (plan: MedicinePlan) => {
     const dose = splitDose(plan.dosage, plan.unit)
@@ -108,26 +114,41 @@ export default function MedicinePage () {
   }
 
   useDidShow(() => {
+    setPlanRecords(getRecords())
+    if (familyId) void fetchRecordsFromCloud(familyId).then(setPlanRecords)
     void fetchCareDataFromCloud().then(data => {
-      const cloudPlans = (data?.medicinePlans || []).filter(plan => plan.enabled)
-      if (!cloudPlans.length) return
+      if (!data) return
+      const cloudPlans = data.medicinePlans.filter(plan => plan.enabled)
       setPlans(cloudPlans)
-      if (!isEditing && plans.length === 0 && cloudPlans.length === 1) applyPlan(cloudPlans[0])
+      if (!isEditing && !planChoice && cloudPlans.length === 1) applyPlan(cloudPlans[0])
     })
   })
 
+  useEffect(() => {
+    if (!familyId) return undefined
+    const watcher = watchFamilyRecords(familyId, setPlanRecords)
+    return () => { void watcher?.close() }
+  }, [familyId])
+
   const choosePlan = async () => {
-    const labels = [...plans.map(plan => plan.name), '新建用药计划', '管理用药计划', '单次用药（无需计划）']
+    const actions = canManagePlans
+      ? ['新建用药计划', '管理用药计划', '单次用药（无需计划）']
+      : ['单次用药（无需计划）']
+    const labels = [...plans.map(plan => plan.name), ...actions]
     try {
       const result = await Taro.showActionSheet({ itemList: labels })
       if (result.tapIndex < plans.length) applyPlan(plans[result.tapIndex])
-      else if (result.tapIndex === plans.length) setPlanEditor(planDraftFrom(undefined, { name, dosage, unit, route, startDate: time.date }))
-      else if (result.tapIndex === plans.length + 1) setShowPlanManager(true)
+      else if (actions[result.tapIndex - plans.length] === '新建用药计划') setPlanEditor(planDraftFrom(undefined, { name, dosage, unit, route, startDate: time.date }))
+      else if (actions[result.tapIndex - plans.length] === '管理用药计划') setShowPlanManager(true)
       else setPlanChoice('single')
     } catch {}
   }
 
-  const savePlanEditor = () => {
+  const savePlanEditor = async () => {
+    if (!canManagePlans) {
+      Taro.showToast({ title: '请先创建或加入家庭后再管理用药计划', icon: 'none' })
+      return
+    }
     if (!planEditor?.name.trim()) {
       Taro.showToast({ title: '请填写药品名称', icon: 'none' })
       return
@@ -142,7 +163,11 @@ export default function MedicinePage () {
       frequencyMode: planEditor.frequencyMode,
       dailyFrequency,
       intervalHours: Math.max(1, Number(planEditor.intervalHours) || 24),
-      scheduleTimes: planEditor.frequencyMode === 'daily' ? scheduleTimesFor(dailyFrequency, planEditor.scheduleTimes) : [],
+      scheduleTimes: planEditor.frequencyMode === 'daily'
+        ? scheduleTimesFor(dailyFrequency, planEditor.scheduleTimes)
+        : planEditor.frequencyMode === 'interval'
+          ? [planEditor.scheduleTimes[0] || '08:00']
+          : [],
       startDate: planEditor.startDate || todayValue(),
       endDate: planEditor.endDate.trim(),
       route: planEditor.route,
@@ -150,9 +175,20 @@ export default function MedicinePage () {
       enabled: true,
       createdAt: existing?.createdAt || planEditor.createdAt || Date.now()
     }
-    const nextPlans = existing ? plans.map(item => item.id === plan.id ? plan : item) : [plan, ...plans]
-    setPlans(nextPlans)
-    saveMedicinePlans(nextPlans)
+    const nextPlans = existing
+      ? getCareData().medicinePlans.map(item => item.id === plan.id ? plan : item)
+      : [plan, ...getCareData().medicinePlans]
+    const result = await saveMedicinePlans(nextPlans)
+    if (result.conflict) {
+      setPlans(result.data.medicinePlans.filter(item => item.enabled))
+      Taro.showToast({ title: '计划已被其他成员修改，已刷新', icon: 'none' })
+      return
+    }
+    if (!result.ok) {
+      Taro.showToast({ title: '计划保存失败，请稍后重试', icon: 'none' })
+      return
+    }
+    setPlans(result.data.medicinePlans.filter(item => item.enabled))
     setPlanEditor(null)
     setShowPlanManager(false)
     applyPlan(plan)
@@ -161,12 +197,26 @@ export default function MedicinePage () {
 
   const deletePlanEditor = async () => {
     if (!planEditor?.id) return
+    if (!canManagePlans) {
+      Taro.showToast({ title: '请先创建或加入家庭后再管理用药计划', icon: 'none' })
+      return
+    }
     const confirmed = await Taro.showModal({ title: '删除用药计划', content: `确定删除“${planEditor.name}”吗？历史吃药记录不会删除。`, confirmText: '删除', confirmColor: '#e75b68' })
     if (!confirmed.confirm) return
-    const nextPlans = plans.filter(plan => plan.id !== planEditor.id)
-    setPlans(nextPlans)
-    saveMedicinePlans(nextPlans)
-    if (planChoice === planEditor.id) setPlanChoice(nextPlans.length === 1 ? nextPlans[0].id : '')
+    const nextPlans = getCareData().medicinePlans.filter(plan => plan.id !== planEditor.id)
+    const result = await saveMedicinePlans(nextPlans)
+    if (result.conflict) {
+      setPlans(result.data.medicinePlans.filter(item => item.enabled))
+      Taro.showToast({ title: '计划已被其他成员修改，已刷新', icon: 'none' })
+      return
+    }
+    if (!result.ok) {
+      Taro.showToast({ title: '计划删除失败，请稍后重试', icon: 'none' })
+      return
+    }
+    setPlans(result.data.medicinePlans.filter(item => item.enabled))
+    const nextEnabledPlans = nextPlans.filter(plan => plan.enabled)
+    if (planChoice === planEditor.id) setPlanChoice(nextEnabledPlans.length === 1 ? nextEnabledPlans[0].id : '')
     setPlanEditor(null)
     Taro.showToast({ title: '计划已删除', icon: 'success' })
   }
@@ -195,6 +245,10 @@ export default function MedicinePage () {
       note
     }
     const saved = editingRecord ? await updateRecord(editingRecord.id, nextRecord) : await saveRecord(nextRecord)
+    if (!saved) {
+      Taro.showToast({ title: '记录已被其他成员修改，请刷新后重试', icon: 'none' })
+      return
+    }
     Taro.showToast({ title: isEditing ? '已更新' : plan && target > 0 ? `已记录，今日 ${Math.min(done, target)}/${target}` : '已保存', icon: 'success' })
     backAfterMutation(saved?.id)
   }
@@ -215,7 +269,7 @@ export default function MedicinePage () {
       </Card>
       <NoteCard placeholder='记录医嘱、用药原因和宝宝反应等' initialValue={note} onChange={setNote} />
 
-      {showPlanManager && <View className='medicine-modal-mask'><View className='medicine-modal-backdrop' catchMove /><View className='medicine-plan-manager'><Text className='medicine-modal-title'>管理用药计划</Text><ScrollView className='medicine-plan-manager-scroll' scrollY enableFlex showScrollbar={false}>{plans.length ? plans.map(plan => { const total = medicinePlanOverallProgress(plan); return <View className='medicine-plan-list-row' key={plan.id} onClick={() => setPlanEditor(planDraftFrom(plan))}><View><Text className='medicine-plan-list-title'>{plan.name}</Text><Text className='medicine-plan-list-meta'>{planDoseLabel(plan)} · {planFrequencyLabel(plan)}</Text><Text className='medicine-plan-list-meta'>{total.hasTotal ? `总进度 ${total.recorded}/${total.total} 次 · ${total.percentage}%` : `累计已记录 ${total.recorded} 次`}</Text></View><Text className='editor-chevron'>›</Text></View> }) : <Text className='medicine-plan-empty'>还没有用药计划。</Text>}</ScrollView><View className='medicine-modal-actions'><View className='medicine-modal-btn medicine-modal-btn--ghost' onClick={() => setShowPlanManager(false)}>关闭</View><View className='medicine-modal-btn' onClick={() => setPlanEditor(planDraftFrom())}>新建</View></View></View></View>}
+      {showPlanManager && <View className='medicine-modal-mask'><View className='medicine-modal-backdrop' catchMove /><View className='medicine-plan-manager'><Text className='medicine-modal-title'>管理用药计划</Text><ScrollView className='medicine-plan-manager-scroll' scrollY enableFlex showScrollbar={false}>{plans.length ? plans.map(plan => { const total = medicinePlanOverallProgress(plan, planRecords); return <View className='medicine-plan-list-row' key={plan.id} onClick={() => setPlanEditor(planDraftFrom(plan))}><View><Text className='medicine-plan-list-title'>{plan.name}</Text><Text className='medicine-plan-list-meta'>{planDoseLabel(plan)} · {planFrequencyLabel(plan)}</Text><Text className='medicine-plan-list-meta'>{total.hasTotal ? `总进度 ${total.recorded}/${total.total} 次 · ${total.percentage}%` : `累计已记录 ${total.recorded} 次`}</Text></View><Text className='editor-chevron'>›</Text></View> }) : <Text className='medicine-plan-empty'>还没有用药计划。</Text>}</ScrollView><View className='medicine-modal-actions'><View className='medicine-modal-btn medicine-modal-btn--ghost' onClick={() => setShowPlanManager(false)}>关闭</View><View className='medicine-modal-btn' onClick={() => setPlanEditor(planDraftFrom())}>新建</View></View></View></View>}
       {planEditor && (
         <View className='medicine-modal-mask'>
           <View className='medicine-modal-backdrop' catchMove />
@@ -233,8 +287,9 @@ export default function MedicinePage () {
                 <Text>服用频率</Text>
                 <Picker mode='selector' range={frequencyModes} value={Math.max(0, frequencyModeKeys.indexOf(planEditor.frequencyMode))} onChange={event => {
                   const mode = frequencyModeKeys[Number(event.detail.value)] || 'daily'
-                  setPlanEditor({ ...planEditor, frequencyMode: mode, scheduleTimes: mode === 'daily' ? scheduleTimesFor(planEditor.dailyFrequency, planEditor.scheduleTimes) : planEditor.scheduleTimes })
-                }}>
+                  setPlanEditor({ ...planEditor, frequencyMode: mode, scheduleTimes: mode === 'daily' ? scheduleTimesFor(planEditor.dailyFrequency, planEditor.scheduleTimes) : [planEditor.scheduleTimes[0] || '08:00'] })
+                }}
+                >
                   <View className='medicine-plan-picker'>{frequencyModes[Math.max(0, frequencyModeKeys.indexOf(planEditor.frequencyMode))]}<Text className='editor-chevron'>›</Text></View>
                 </Picker>
               </View>
@@ -244,13 +299,14 @@ export default function MedicinePage () {
                   <Picker mode='selector' range={dailyFrequencyOptions} value={Math.max(0, planEditor.dailyFrequency - 1)} onChange={event => {
                     const dailyFrequency = Number(event.detail.value) + 1
                     setPlanEditor({ ...planEditor, dailyFrequency, scheduleTimes: scheduleTimesFor(dailyFrequency, planEditor.scheduleTimes) })
-                  }}>
+                  }}
+                  >
                     <View className='medicine-plan-picker'>{dailyFrequencyOptions[planEditor.dailyFrequency - 1]}<Text className='editor-chevron'>›</Text></View>
                   </Picker>
                 </View>
                 {scheduleTimesFor(planEditor.dailyFrequency, planEditor.scheduleTimes).map((value, index) => <View className='medicine-plan-field' key={`${index}-${value}`}><Text>第 {index + 1} 次时间</Text><Picker mode='time' value={value} onChange={event => { const scheduleTimes = scheduleTimesFor(planEditor.dailyFrequency, planEditor.scheduleTimes); scheduleTimes[index] = String(event.detail.value); setPlanEditor({ ...planEditor, scheduleTimes }) }}><View className='medicine-plan-picker'>{value}<Text className='editor-chevron'>›</Text></View></Picker></View>)}
               </> : null}
-              {planEditor.frequencyMode === 'interval' ? <View className='medicine-plan-field'><Text>间隔时长</Text><View className='medicine-plan-inline-input'><Input type='number' value={String(planEditor.intervalHours)} onInput={event => setPlanEditor({ ...planEditor, intervalHours: Number(event.detail.value) || 1 })} /><Text>小时</Text></View></View> : null}
+              {planEditor.frequencyMode === 'interval' ? <><View className='medicine-plan-field'><Text>间隔时长</Text><View className='medicine-plan-inline-input'><Input type='number' value={String(planEditor.intervalHours)} onInput={event => setPlanEditor({ ...planEditor, intervalHours: Number(event.detail.value) || 1 })} /><Text>小时</Text></View></View><View className='medicine-plan-field'><Text>首次提醒时间</Text><Picker mode='time' value={planEditor.scheduleTimes[0] || '08:00'} onChange={event => setPlanEditor({ ...planEditor, scheduleTimes: [String(event.detail.value)] })}><View className='medicine-plan-picker'>{planEditor.scheduleTimes[0] || '08:00'}<Text className='editor-chevron'>›</Text></View></Picker></View></> : null}
               {planEditor.frequencyMode === 'as-needed' ? <Text className='medicine-plan-help'>按需计划不计算每日或总完成率，仅累计记录次数。</Text> : null}
               <View className='medicine-plan-field'><Text>开始日期</Text><Picker mode='date' value={planEditor.startDate} onChange={event => setPlanEditor({ ...planEditor, startDate: String(event.detail.value) })}><View className='medicine-plan-picker'>{planEditor.startDate}<Text className='editor-chevron'>›</Text></View></Picker></View>
               <View className='medicine-plan-field'><Text>长期服用</Text><Switch checked={!planEditor.endDate} color='#f75b9c' onChange={event => setPlanEditor({ ...planEditor, endDate: event.detail.value ? '' : planEditor.startDate })} /></View>
@@ -258,7 +314,7 @@ export default function MedicinePage () {
               <View className='medicine-plan-field'><Text>用药方式</Text><Picker mode='selector' range={routes} value={Math.max(0, routes.indexOf(planEditor.route))} onChange={event => setPlanEditor({ ...planEditor, route: routes[Number(event.detail.value)] })}><View className='medicine-plan-picker'>{planEditor.route}<Text className='editor-chevron'>›</Text></View></Picker></View>
               <Input className='medicine-plan-editor-input' value={planEditor.note} placeholder='医嘱备注（选填，如饭后）' onInput={event => setPlanEditor({ ...planEditor, note: event.detail.value })} />
             </ScrollView>
-            <View className='medicine-modal-actions'>{planEditor.id ? <View className='medicine-modal-btn medicine-modal-btn--danger' onClick={() => void deletePlanEditor()}>删除</View> : null}<View className='medicine-modal-btn medicine-modal-btn--ghost' onClick={() => setPlanEditor(null)}>取消</View><View className='medicine-modal-btn' onClick={savePlanEditor}>保存</View></View>
+            <View className='medicine-modal-actions'>{planEditor.id ? <View className='medicine-modal-btn medicine-modal-btn--danger' onClick={() => void deletePlanEditor()}>删除</View> : null}<View className='medicine-modal-btn medicine-modal-btn--ghost' onClick={() => setPlanEditor(null)}>取消</View><View className='medicine-modal-btn' onClick={() => void savePlanEditor()}>保存</View></View>
           </View>
         </View>
       )}

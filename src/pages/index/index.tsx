@@ -2,17 +2,18 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Image, Input, Picker, ScrollView, Switch, Text, Textarea, View } from '@tarojs/components'
 import Taro, { useDidShow, useLoad, useShareAppMessage, useShareTimeline } from '@tarojs/taro'
 import { babyStorageKey, isBabyInfoComplete } from '../../utils/baby'
-import { cacheFamily, createFamilyInvite, ensureCloudFamily, familyStorageKey, fetchCloudQuickActionConfig, joinFamilyByCode, joinFamilyByInvite, removeCloudFamilyMember, restoreCloudFamily, syncQuickActionConfigToCloud, updateCloudFamilyMemberRole, type FamilyBabyInfo, type FamilyInfo } from '../../utils/family'
+import { cacheFamily, createFamilyInvite, ensureCloudFamily, familyStorageKey, fetchCloudQuickActionConfig, joinFamilyByInvite, leaveCloudFamily, removeCloudFamilyMember, restoreCloudFamily, syncQuickActionConfigToCloud, transferCloudFamilyOwnership, updateCloudFamilyBaby, updateCloudFamilyMemberRole, type FamilyBabyInfo, type FamilyInfo } from '../../utils/family'
 import { appIcons, iconForRecordType, recordIcons, recordIconVisualScale } from '../../utils/icons'
 import { lastMutatedRecordStorageKey, routeForRecordEdit } from '../../utils/record-edit'
-import { ReminderSettings, clearCloudReminderSettings, createDefaultReminderSettings, fetchReminderSettingsFromCloud, getReminderSettings, normalizeReminderSettings, reminderStorageKey, requestReminderSubscription, saveReminderSettings, scheduleOneTimeReminder, syncReminderSettingsToCloud, type OneTimeReminder } from '../../utils/reminder'
-import { BabyRecord, RecordActivity, RecordType, currentTimeValue, fetchRecordActivitiesFromCloud, fetchRecordsFromCloud, formatDateLabel, getPendingRecordMutationCount, getRecords, pad, recordsStorageKey, relativeRecordLabel, removeAllRecordsForFamily, retryPendingRecordMutations, watchFamilyRecords } from '../../utils/records'
+import { ReminderSettings, clearCloudReminderSettings, createDefaultReminderSettings, fetchReminderSettingsFromCloud, getReminderSettings, grantReminderSubscriptions, normalizeReminderSettings, reminderStorageKey, requestReminderSubscription, saveReminderSettings, scheduleOneTimeReminder, syncReminderSettingsToCloud, type OneTimeReminder } from '../../utils/reminder'
+import { adoptUnassignedRecordsForFamily, BabyRecord, RecordActivity, RecordType, clearPendingRecordMutationsForFamily, currentTimeValue, fetchRecordActivitiesFromCloud, fetchRecordsFromCloud, formatActivityTime, formatDateLabel, getLastRecordCloudError, getPendingRecordMutationCount, getRecords, pad, recordsStorageKey, relativeRecordLabel, removeAllRecordsForFamily, retryPendingRecordMutations, watchFamilyRecords } from '../../utils/records'
 import { generateQrMatrix } from '../../utils/qrcode'
 import { type SpeechResult, type SpeechState } from '../../utils/speech'
 import { parseSpeechCommand, buildRouteFromSpeech } from '../../utils/speech-parser'
 import { getSpeechVocabulary, saveSpeechVocabulary, speechVocabularyFromText, speechVocabularyToText, type SpeechVocabularyEntry } from '../../utils/speech-vocabulary'
 import { createChineseTextPdf } from '../../utils/pdf'
-import { clearCareDataFromCloud } from '../../utils/care'
+import { careDataStorageKey, clearCareDataFromCloud } from '../../utils/care'
+import { breastTimerStorageKey } from '../../utils/feeding-timer'
 import { Tabs, VoiceFab } from '../../components/ui'
 import './index.scss'
 
@@ -453,7 +454,9 @@ function normalizeImportedRecords (value: unknown): BabyRecord[] {
       time: item.time,
       meta: item.meta,
       note: item.note,
-      familyId: item.familyId,
+      // A backup is data, not a cross-account family credential. It is rebound after import.
+      familyId: undefined,
+      clientId: item.clientId || item.id || createId('record-client'),
       authorName: item.authorName,
       authorRole: item.authorRole,
       createdAt: Number(item.createdAt) || Date.now(),
@@ -500,19 +503,13 @@ function normalizeImportedBaby (value: unknown): BabyInfo {
 function normalizeImportedFamily (value: unknown, babyName: string): FamilyInfo {
   const item = value as Partial<FamilyInfo> | undefined
   const fallback = createDefaultFamily(babyName)
-  const members = Array.isArray(item?.members) && item.members.length > 0 ? item.members : fallback.members
   return {
-    id: item?.id || fallback.id,
+    // Never restore a source account's family id or members into this account.
+    id: fallback.id,
     babyName: item?.babyName || babyName,
-    createdAt: Number(item?.createdAt) || fallback.createdAt,
+    createdAt: fallback.createdAt,
     cloudReady: false,
-    members: members.map(member => ({
-      id: member.id || createId('member'),
-      name: member.name || '我',
-      role: member.role || '记录人',
-      joinedAt: Number(member.joinedAt) || Date.now(),
-      isOwner: Boolean(member.isOwner)
-    }))
+    members: fallback.members
   }
 }
 
@@ -561,18 +558,20 @@ export default function Index () {
   const [showActivityLog, setShowActivityLog] = useState(false)
   const [recordActivities, setRecordActivities] = useState<RecordActivity[]>([])
   const [activityLogPage, setActivityLogPage] = useState(0)
+  const [activityLogCursors, setActivityLogCursors] = useState<Array<string | null>>([null])
   const [activityLogHasMore, setActivityLogHasMore] = useState(false)
   const [activityLogLoading, setActivityLogLoading] = useState(false)
+  const [activityLogError, setActivityLogError] = useState('')
   const [showSpeechVocabularyPanel, setShowSpeechVocabularyPanel] = useState(false)
   const [speechVocabulary, setSpeechVocabulary] = useState<SpeechVocabularyEntry[]>(() => getSpeechVocabulary())
   const [speechVocabularyDraft, setSpeechVocabularyDraft] = useState('')
   const [voiceReview, setVoiceReview] = useState<VoiceReview | null>(null)
-  const [joinFamilyCode, setJoinFamilyCode] = useState('')
   const [recordDisplayCount, setRecordDisplayCount] = useState(5)
   const [recordDisplayMode, setRecordDisplayMode] = useState<RecordDisplayMode>(() => normalizeRecordDisplayMode(Taro.getStorageSync(recordDisplayModeStorageKey)))
   const [records, setRecords] = useState<BabyRecord[]>([])
   const [pendingSyncCount, setPendingSyncCount] = useState(0)
   const [syncingRecords, setSyncingRecords] = useState(false)
+  const [recordCloudError, setRecordCloudError] = useState('')
   const [quickExpanded, setQuickExpanded] = useState(false)
   const [quickConfigOpen, setQuickConfigOpen] = useState(false)
   const [quickActionOrder, setQuickActionOrder] = useState<RecordType[]>(defaultQuickActionOrder)
@@ -627,7 +626,9 @@ export default function Index () {
       const nextRecords = await fetchRecordsFromCloud(family.id)
       setRecords(nextRecords)
       refreshPendingSyncCount(family.id)
-      Taro.showToast({ title: getPendingRecordMutationCount(family.id) ? '仍有记录待同步' : '记录已同步', icon: 'success' })
+      const cloudError = getLastRecordCloudError()
+      setRecordCloudError(cloudError)
+      Taro.showToast({ title: cloudError ? '云端读取失败，已保留本机记录' : getPendingRecordMutationCount(family.id) ? '仍有记录待同步' : '记录已同步', icon: cloudError ? 'none' : 'success' })
     } finally {
       setSyncingRecords(false)
     }
@@ -637,17 +638,21 @@ export default function Index () {
     event.stopPropagation?.()
   }
 
-  const saveFamily = (next: FamilyInfo) => {
+  const saveFamily = useCallback((next: FamilyInfo) => {
     setFamily(next)
     cacheFamily(next)
-  }
+  }, [])
 
-  const clearRemovedFamilyData = () => {
+  const clearFamilyData = useCallback((title = '已移出家庭', content = '创建者已将你移出该家庭。本地的家庭、宝宝资料、记录、照护计划和提醒已清除。') => {
     familySyncVersionRef.current += 1
     Taro.removeStorageSync(familyStorageKey)
     Taro.removeStorageSync(babyStorageKey)
     Taro.removeStorageSync(recordsStorageKey)
     Taro.removeStorageSync(reminderStorageKey)
+    Taro.removeStorageSync(careDataStorageKey)
+    Taro.removeStorageSync(breastTimerStorageKey)
+    Taro.removeStorageSync(lastMutatedRecordStorageKey)
+    clearPendingRecordMutationsForFamily()
 
     const nextBaby = createDefaultBaby()
     const nextFamily = createDefaultFamily()
@@ -655,20 +660,31 @@ export default function Index () {
     setBaby(nextBaby)
     setDraft(nextBaby)
     setRecords([])
+    setRecordActivities([])
+    setActivityLogPage(0)
+    setActivityLogCursors([null])
+    setActivityLogHasMore(false)
+    setActivityLogError('')
     setPendingSyncCount(0)
+    setRecordCloudError('')
     setReminderSettings(nextReminder)
     setReminderDraft(nextReminder)
     setFamilyCloudReady(false)
+    setInviteToken('')
     saveFamily(nextFamily)
+    setShowFamilyPanel(false)
+    setShowReminderPanel(false)
+    setShowDataPanel(false)
+    setShowActivityLog(false)
     setEditorTab('profile')
     setShowEditor(true)
     Taro.showModal({
-      title: '已移出家庭',
-      content: '创建者已将你移出该家庭。本地的家庭、宝宝资料、记录和提醒已清除。',
+      title,
+      content,
       showCancel: false,
       confirmColor: '#f75b9c'
     })
-  }
+  }, [saveFamily])
 
   const syncFamilyToCloud = (targetFamily: FamilyInfo, babyName: string, babyInfo?: FamilyBabyInfo) => {
     const syncVersion = familySyncVersionRef.current + 1
@@ -685,6 +701,14 @@ export default function Index () {
         )
         saveFamily(cloudFamily)
         setFamilyCloudReady(true)
+        void adoptUnassignedRecordsForFamily(cloudFamily.id)
+          .then(() => fetchRecordsFromCloud(cloudFamily.id))
+          .then(nextRecords => {
+            if (familySyncVersionRef.current !== syncVersion) return
+            setRecords(nextRecords)
+            setRecordCloudError(getLastRecordCloudError())
+            refreshPendingSyncCount(cloudFamily.id)
+          })
         if (recoveredExistingFamily) {
           const selfMember = cloudFamily.members.find(member => member.isSelf)
           const restoredBaby = normalizeImportedBaby({
@@ -702,7 +726,7 @@ export default function Index () {
         }
       })
       .catch(error => {
-        if (String(error).includes('你已被移出该家庭')) clearRemovedFamilyData()
+        if (String(error).includes('你已被移出该家庭')) clearFamilyData()
       })
   }
 
@@ -752,6 +776,13 @@ export default function Index () {
 
     saveFamily(joinedFamily)
     setFamilyCloudReady(true)
+    void adoptUnassignedRecordsForFamily(joinedFamily.id)
+      .then(() => fetchRecordsFromCloud(joinedFamily.id))
+      .then(nextRecords => {
+        setRecords(nextRecords)
+        setRecordCloudError(getLastRecordCloudError())
+        refreshPendingSyncCount(joinedFamily.id)
+      })
     setBaby(nextBaby)
     setDraft(nextBaby)
     Taro.setStorageSync(babyStorageKey, nextBaby)
@@ -811,7 +842,7 @@ export default function Index () {
 
   useShareAppMessage(() => ({
     title: '宝宝记录 - 轻松记录宝宝成长日常',
-    path: '/pages/index/index'
+    path: showFamilyPanel && inviteToken ? buildInvitePath() : '/pages/index/index'
   }))
 
   useShareTimeline(() => ({
@@ -822,7 +853,6 @@ export default function Index () {
   useLoad((options) => {
     const hasFamilyInvite = Boolean((options as Record<string, string | undefined>).inviteFamilyId || (options as Record<string, string | undefined>).inviteToken)
     const familyCodeParam = decodeQueryValue((options as Record<string, string | undefined>).familyCode)
-    const hasFamilyCodeJoin = Boolean(familyCodeParam)
     const shouldEditBaby = Boolean((options as Record<string, string | undefined>).editBaby)
     const saved = Taro.getStorageSync<Partial<BabyInfo>>(babyStorageKey)
     const hasSavedBaby = Boolean(saved && Object.values(saved).some(Boolean))
@@ -845,10 +875,10 @@ export default function Index () {
       setBaby(normalized)
       setDraft(normalized)
       if ((!isBabyInfoComplete(normalized) || shouldEditBaby) && !hasFamilyInvite) setShowEditor(true)
-    } else if ((!hasFamilyInvite && !hasFamilyCodeJoin) || shouldEditBaby) {
+    } else if (!hasFamilyInvite || shouldEditBaby) {
       setShowEditor(true)
     }
-    if (!hasFamilyInvite && !hasFamilyCodeJoin) {
+    if (!hasFamilyInvite) {
       const savedBaby = normalizeImportedBaby(saved)
       if (isBabyInfoComplete(savedBaby)) {
         ensureFamily(savedBaby.name || baby.name, toFamilyBabyInfo(savedBaby))
@@ -861,6 +891,13 @@ export default function Index () {
             name: cloudFamily.babyInfo?.name || cloudFamily.babyName
           })
           if (isBabyInfoComplete(restoredBaby)) setShowEditor(false)
+        }).catch(error => {
+          if (String(error).includes('你已被移出该家庭')) {
+            clearFamilyData()
+            return
+          }
+          console.warn('恢复云端家庭失败', error)
+          Taro.showToast({ title: '云端家庭读取失败，请稍后重试', icon: 'none' })
         })
       }
     }
@@ -879,32 +916,12 @@ export default function Index () {
     void acceptFamilyInvite(options as Record<string, string | undefined>)
 
     if (familyCodeParam) {
-      void (async () => {
-        let role = '其他家人'
-        try {
-          const selection = await Taro.showActionSheet({ itemList: familyRoles })
-          role = familyRoles[selection.tapIndex] || role
-        } catch {
-          return
-        }
-        Taro.showLoading({ title: '正在加入…' })
-        try {
-          const joined = await joinFamilyByCode(familyCodeParam, role)
-          if (joined) {
-            applyJoinedFamily(joined, '', role)
-            Taro.showToast({ title: '已加入家庭记录', icon: 'success' })
-          }
-        } catch (error) {
-          Taro.showModal({
-            title: '加入失败',
-            content: familyJoinErrorMessage(error, '家庭号不存在或已失效，请确认后重试。'),
-            showCancel: false,
-            confirmColor: '#f75b9c'
-          })
-        } finally {
-          Taro.hideLoading()
-        }
-      })()
+      Taro.showModal({
+        title: '请使用新的邀请二维码',
+        content: '家庭号仅用于核对，不再具备加入权限。请让家庭创建者重新分享邀请二维码或邀请链接。',
+        showCancel: false,
+        confirmColor: '#f75b9c'
+      })
     }
   })
 
@@ -912,17 +929,31 @@ export default function Index () {
     if (!family.id || !familyCloudReady) return undefined
 
     void fetchRecordsFromCloud(family.id).then(nextRecords => {
+      const cloudError = getLastRecordCloudError()
+      if (/无权访问该家庭记录|你已被移出该家庭/.test(cloudError)) {
+        clearFamilyData()
+        return
+      }
       setRecords(nextRecords)
+      setRecordCloudError(cloudError)
       refreshPendingSyncCount(family.id)
     })
     const watcher = watchFamilyRecords(family.id, nextRecords => {
       setRecords(nextRecords)
+      setRecordCloudError(getLastRecordCloudError())
       refreshPendingSyncCount(family.id)
+    }, error => {
+      const message = error instanceof Error ? error.message : String(error || '')
+      if (/无权访问该家庭记录|你已被移出该家庭/.test(message)) {
+        clearFamilyData()
+        return
+      }
+      setRecordCloudError(message)
     })
     return () => {
       void watcher?.close()
     }
-  }, [family.id, familyCloudReady, refreshPendingSyncCount])
+  }, [clearFamilyData, family.id, familyCloudReady, refreshPendingSyncCount])
 
   useEffect(() => {
     if (!familyCloudReady) return
@@ -958,10 +989,12 @@ export default function Index () {
     if (familyCloudReady && family.id) {
       void fetchRecordsFromCloud(family.id).then(nextRecords => {
         setRecords(nextRecords)
+        setRecordCloudError(getLastRecordCloudError())
         refreshPendingSyncCount(family.id)
       })
     } else {
       setRecords(getRecords())
+      setRecordCloudError('')
       refreshPendingSyncCount(family.id)
     }
     setReminderSettings(savedReminder)
@@ -981,7 +1014,7 @@ export default function Index () {
     setShowEditor(true)
   }
 
-  const saveBaby = () => {
+  const saveBaby = async () => {
     const next = {
       ...draft,
       name: draft.name.trim(),
@@ -991,22 +1024,59 @@ export default function Index () {
       Taro.showToast({ title: '请填写宝宝姓名和出生日期', icon: 'none' })
       return
     }
-    setBaby(next)
-    setDraft(next)
-    Taro.setStorageSync(babyStorageKey, next)
+    const selfMember = family.members.find(member => member.isSelf)
+    const isOwner = Boolean(selfMember?.isOwner)
+    if (familyCloudReady && family.id && !isOwner) {
+      const roleFamily = await updateCloudFamilyMemberRole(family.id, next.caregiverRole)
+      if (!roleFamily) {
+        Taro.showToast({ title: '身份保存失败，请稍后重试', icon: 'none' })
+        return
+      }
+      const localBaby = { ...baby, caregiverRole: next.caregiverRole }
+      setBaby(localBaby)
+      setDraft(localBaby)
+      Taro.setStorageSync(babyStorageKey, localBaby)
+      saveFamily(roleFamily)
+      setShowEditor(false)
+      Taro.showToast({ title: '身份已保存，共享宝宝资料仅创建者可修改', icon: 'none' })
+      return
+    }
     const nextFamily = {
       ...family,
       babyName: next.name,
       members: family.members.map(member => member.isSelf ? { ...member, role: next.caregiverRole } : member)
     }
-    saveFamily(nextFamily)
-    void (async () => {
-      const cloudFamily = await ensureCloudFamily(nextFamily, next.name, toFamilyBabyInfo(next))
-      if (!cloudFamily) return
-      const roleFamily = await updateCloudFamilyMemberRole(cloudFamily.id, next.caregiverRole)
-      saveFamily(roleFamily || cloudFamily)
+    const cloudFamily = await ensureCloudFamily(nextFamily, next.name, toFamilyBabyInfo(next))
+    if (!cloudFamily) {
+      const localFamily = { ...nextFamily, cloudReady: false }
+      setBaby(next)
+      setDraft(next)
+      Taro.setStorageSync(babyStorageKey, next)
+      saveFamily(localFamily)
+      setFamilyCloudReady(false)
+      setShowEditor(false)
+      Taro.showToast({ title: '已保存本机，云端未同步', icon: 'none' })
+      return
+    }
+
+    const cloudSelf = cloudFamily.members.find(member => member.isSelf)
+    if (!cloudSelf?.isOwner) {
+      saveFamily(cloudFamily)
       setFamilyCloudReady(true)
-    })()
+      Taro.showToast({ title: '当前账号无权修改共享宝宝资料', icon: 'none' })
+      return
+    }
+    const updatedFamily = await updateCloudFamilyBaby(cloudFamily.id, next.name, toFamilyBabyInfo(next))
+    if (!updatedFamily) {
+      Taro.showToast({ title: '宝宝信息云端保存失败', icon: 'none' })
+      return
+    }
+    const roleFamily = await updateCloudFamilyMemberRole(updatedFamily.id, next.caregiverRole)
+    setBaby(next)
+    setDraft(next)
+    Taro.setStorageSync(babyStorageKey, next)
+    saveFamily(roleFamily || updatedFamily)
+    setFamilyCloudReady(true)
     setShowEditor(false)
     Taro.showToast({ title: '宝宝信息已保存', icon: 'success' })
   }
@@ -1038,7 +1108,8 @@ export default function Index () {
   }
 
   const clearCache = async () => {
-    const canClearCloud = Boolean(familyCloudReady && family.id)
+    const isOwner = family.members.some(member => member.isSelf && member.isOwner)
+    const canClearCloud = Boolean(familyCloudReady && family.id && isOwner)
     let clearCloud = false
 
     if (canClearCloud) {
@@ -1063,9 +1134,20 @@ export default function Index () {
         if (!result.confirm) return
         void (async () => {
           if (clearCloud) {
-            await removeAllRecordsForFamily(family.id)
-            await clearCloudReminderSettings(family.id)
-            await clearCareDataFromCloud()
+            const [recordsCleared, remindersCleared, careCleared] = await Promise.all([
+              removeAllRecordsForFamily(family.id),
+              clearCloudReminderSettings(family.id),
+              clearCareDataFromCloud()
+            ])
+            if (!recordsCleared || !remindersCleared || !careCleared.ok) {
+              Taro.showModal({
+                title: '云端数据未清除',
+                content: '为避免本机显示与云端不一致，本机数据没有被清除。请检查网络或家庭创建者权限后重试。',
+                showCancel: false,
+                confirmColor: '#f75b9c'
+              })
+              return
+            }
           }
           resetLocalData()
           Taro.showToast({ title: '已清除', icon: 'success' })
@@ -1075,6 +1157,10 @@ export default function Index () {
   }
 
   const refreshInviteToken = async (targetFamily = family) => {
+    if (!targetFamily.members.some(member => member.isSelf && member.isOwner)) {
+      Taro.showToast({ title: '只有家庭创建者可以创建邀请', icon: 'none' })
+      return ''
+    }
     const syncVersion = familySyncVersionRef.current + 1
     familySyncVersionRef.current = syncVersion
     setFamilyCloudReady(false)
@@ -1104,7 +1190,9 @@ export default function Index () {
     const nextFamily = ensureFamily(baby.name)
     setShowEditor(false)
     setShowFamilyPanel(true)
-    void refreshInviteToken(nextFamily)
+    const isOwner = nextFamily.members.some(member => member.isSelf && member.isOwner)
+    setFamilyTab(nextFamily.cloudReady || isOwner ? 0 : 1)
+    if (isOwner) void refreshInviteToken(nextFamily)
   }
 
   const openReminderPanel = () => {
@@ -1138,15 +1226,26 @@ export default function Index () {
     setShowEditor(true)
   }
 
-  const loadActivityLogPage = async (page: number) => {
+  const loadActivityLogPage = async (page: number, cursor: string | null = null) => {
     if (!familyCloudReady || !family.id) return
     setActivityLogLoading(true)
     Taro.showLoading({ title: '正在读取日志' })
     try {
-      const result = await fetchRecordActivitiesFromCloud(family.id, page)
+      const result = await fetchRecordActivitiesFromCloud(family.id, cursor)
+      if (result.error) {
+        setActivityLogError('操作日志读取失败，请检查网络后重试。')
+        Taro.showToast({ title: '操作日志读取失败', icon: 'none' })
+        return
+      }
+      setActivityLogError('')
       setRecordActivities(result.activities)
       setActivityLogPage(page)
       setActivityLogHasMore(result.hasMore)
+      setActivityLogCursors(current => {
+        const next = current.slice(0, page + 1)
+        if (result.nextCursor) next[page + 1] = result.nextCursor
+        return next
+      })
     } finally {
       setActivityLogLoading(false)
       Taro.hideLoading()
@@ -1157,9 +1256,11 @@ export default function Index () {
     setShowEditor(false)
     setShowActivityLog(true)
     setActivityLogPage(0)
+    setActivityLogCursors([null])
     setActivityLogHasMore(false)
     setRecordActivities([])
-    await loadActivityLogPage(0)
+    setActivityLogError('')
+    await loadActivityLogPage(0, null)
   }
 
   const openSpeechVocabularyPanel = () => {
@@ -1272,42 +1373,78 @@ export default function Index () {
 
     void Taro.showActionSheet({ itemList: ['合并到当前记录', '覆盖当前本机数据'] }).then(action => {
       const merge = action.tapIndex === 0
-      const importedRecords = mergeRecords(getRecords(), nextRecords)
+      const currentRecords = getRecords()
+      const importedRecords = mergeRecords(currentRecords, nextRecords)
       Taro.showModal({
         title: merge ? '合并导入' : '覆盖导入',
-        content: `宝宝：${nextBaby.name || '未填写'}\n记录：${nextRecords.length} 条（${importedRecordRange(nextRecords)}）\n${merge ? `合并后共 ${importedRecords.length} 条，保留当前宝宝资料和设置。` : '将替换当前本机的资料、设置和记录。'}`,
+        content: `宝宝：${nextBaby.name || '未填写'}\n记录：${nextRecords.length} 条（${importedRecordRange(nextRecords)}）\n${merge ? `合并后共 ${importedRecords.length} 条，保留当前宝宝资料和设置。` : '将替换当前本机资料、设置和记录；不会带入备份里的家庭身份。'}`,
         confirmText: merge ? '合并导入' : '确认覆盖',
         confirmColor: '#f75b9c',
         success: result => {
           if (!result.confirm) return
-          const targetRecords = merge ? importedRecords : nextRecords
-          Taro.setStorageSync(babyStorageKey, merge ? baby : nextBaby)
-          Taro.setStorageSync(familyStorageKey, merge ? family : nextFamily)
-          Taro.setStorageSync(reminderStorageKey, merge ? reminderSettings : nextReminder)
-          Taro.setStorageSync(quickActionOrderStorageKey, merge ? quickActionOrder : nextQuickOrder)
-          Taro.setStorageSync(quickActionTypesStorageKey, merge ? quickActionTypes : nextQuickTypes)
-          Taro.setStorageSync(quickActionColumnsStorageKey, merge ? quickActionColumns : nextQuickColumns)
+          const targetFamily = familyCloudReady && family.id ? family : (merge ? family : nextFamily)
+          const targetHasCloudFamily = Boolean(familyCloudReady && family.id)
+          const targetBaby = merge ? baby : nextBaby
+          const targetReminder = merge ? reminderSettings : nextReminder
+          const targetOrder = merge ? quickActionOrder : nextQuickOrder
+          const targetTypes = merge ? quickActionTypes : nextQuickTypes
+          const targetColumns = merge ? quickActionColumns : nextQuickColumns
+          const currentKeys = new Set(currentRecords.map(recordMergeKey))
+          const mergedRecords = merge
+            ? [...currentRecords, ...nextRecords.filter(record => !currentKeys.has(recordMergeKey(record)))]
+            : nextRecords
+          const targetRecords = mergedRecords.map(record => currentKeys.has(recordMergeKey(record))
+            ? record
+            : {
+                ...record,
+                // Every imported record is explicitly rebound after the target family is confirmed.
+                familyId: undefined,
+                clientId: record.clientId || record.id
+              })
+
+          Taro.setStorageSync(babyStorageKey, targetBaby)
+          Taro.setStorageSync(familyStorageKey, targetFamily)
+          Taro.setStorageSync(reminderStorageKey, targetReminder)
+          Taro.setStorageSync(quickActionOrderStorageKey, targetOrder)
+          Taro.setStorageSync(quickActionTypesStorageKey, targetTypes)
+          Taro.setStorageSync(quickActionColumnsStorageKey, targetColumns)
           Taro.setStorageSync(recordsStorageKey, targetRecords)
-          if (!merge) {
-            setBaby(nextBaby)
-            setDraft(nextBaby)
-            setFamily(nextFamily)
-            setFamilyCloudReady(false)
-            setReminderSettings(nextReminder)
-            setReminderDraft(nextReminder)
-            quickActionOrderRef.current = nextQuickOrder
-            quickActionTypesRef.current = nextQuickTypes
-            quickActionColumnsRef.current = nextQuickColumns
-            setQuickActionOrder(nextQuickOrder)
-            setQuickActionTypes(nextQuickTypes)
-            setQuickActionColumns(nextQuickColumns)
-          }
+          setBaby(targetBaby)
+          setDraft(targetBaby)
+          saveFamily(targetFamily)
+          setFamilyCloudReady(targetHasCloudFamily)
+          setReminderSettings(targetReminder)
+          setReminderDraft(targetReminder)
+          quickActionOrderRef.current = targetOrder
+          quickActionTypesRef.current = targetTypes
+          quickActionColumnsRef.current = targetColumns
+          setQuickActionOrder(targetOrder)
+          setQuickActionTypes(targetTypes)
+          setQuickActionColumns(targetColumns)
           setRecords(targetRecords)
           setRecordDisplayCount(5)
           setSelectedRecordType(null)
           setShowDataPanel(false)
-          refreshPendingSyncCount(merge ? family.id : nextFamily.id)
-          Taro.showToast({ title: '导入成功', icon: 'success' })
+          refreshPendingSyncCount(targetFamily.id)
+
+          void (async () => {
+            const cloudFamily = targetHasCloudFamily
+              ? targetFamily
+              : await ensureCloudFamily(targetFamily, targetBaby.name, isBabyInfoComplete(targetBaby) ? toFamilyBabyInfo(targetBaby) : undefined)
+            if (!cloudFamily?.id) {
+              Taro.showToast({ title: '已导入本机，云端待同步', icon: 'none' })
+              return
+            }
+            saveFamily(cloudFamily)
+            setFamilyCloudReady(true)
+            await adoptUnassignedRecordsForFamily(cloudFamily.id)
+            const syncedRecords = await fetchRecordsFromCloud(cloudFamily.id)
+            setRecords(syncedRecords)
+            const cloudError = getLastRecordCloudError()
+            setRecordCloudError(cloudError)
+            refreshPendingSyncCount(cloudFamily.id)
+            Taro.showToast({ title: cloudError ? '已导入本机，云端待同步' : '导入并同步完成', icon: cloudError ? 'none' : 'success' })
+          })()
         }
       })
     }).catch(() => {})
@@ -1395,11 +1532,18 @@ export default function Index () {
       : false
     if (reminderDraft.enabled && !subscribeAccepted) return
 
-    const next = normalizeReminderSettings({
-      ...reminderDraft,
-      dailyEnabled: reminderDraft.enabled,
-      subscribeAccepted
-    })
+    const next = reminderDraft.enabled
+      ? grantReminderSubscriptions({
+          ...reminderDraft,
+          dailyEnabled: true,
+          subscribeAccepted
+        }, activeTypes)
+      : normalizeReminderSettings({
+          ...reminderDraft,
+          dailyEnabled: false,
+          subscribeAccepted: false,
+          subscriptionTypes: {}
+        })
     if (next.enabled) {
       const synced = await syncReminderSettingsToCloud(targetFamily.id, next)
       if (!synced) {
@@ -1448,6 +1592,8 @@ export default function Index () {
     setReminderDraft(current => normalizeReminderSettings({
       ...current,
       items: next.items,
+      subscriptionTypes: next.subscriptionTypes,
+      subscribeAccepted: next.subscribeAccepted,
       oneTimeReminders: next.oneTimeReminders
     }))
     saveReminderSettings(next)
@@ -1475,7 +1621,8 @@ export default function Index () {
       return
     }
 
-    if (isNewReminder && !await requestReminderSubscription([oneTimeReminderDraft.type])) return
+    const needsSubscription = isNewReminder || !reminderSettings.subscriptionTypes?.[oneTimeReminderDraft.type]
+    if (needsSubscription && !await requestReminderSubscription([oneTimeReminderDraft.type])) return
 
     const createdReminder: OneTimeReminder = {
       id: `manual-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
@@ -1485,18 +1632,20 @@ export default function Index () {
       createdAt: Date.now()
     }
 
-    const next = normalizeReminderSettings({
+    const base: ReminderSettings = {
       ...reminderSettings,
       enabled: isNewReminder ? true : reminderSettings.enabled,
       dailyEnabled: reminderSettings.dailyEnabled,
-      subscribeAccepted: isNewReminder ? true : reminderSettings.subscribeAccepted,
       items: isNewReminder ? { ...reminderSettings.items, [oneTimeReminderDraft.type]: true } : reminderSettings.items,
       oneTimeReminders: isNewReminder
         ? [...(reminderSettings.oneTimeReminders || []), createdReminder]
         : (reminderSettings.oneTimeReminders || []).map(item => item.id === oneTimeReminderDraft.id
-            ? { ...item, title, scheduledAt, status: 'pending', sentAt: undefined, failedAt: undefined, failureReason: undefined }
+            ? { ...item, title, scheduledAt, status: 'pending' as const, sentAt: undefined, failedAt: undefined, failureReason: undefined }
             : item)
-    })
+    }
+    const next = needsSubscription
+      ? grantReminderSubscriptions(base, [oneTimeReminderDraft.type])
+      : normalizeReminderSettings(base)
     if (!await saveOneTimeReminderSettings(next)) return
     setOneTimeReminderDraft(null)
     Taro.showToast({ title: isNewReminder ? '提醒已创建' : '提醒已更新', icon: 'success' })
@@ -1505,15 +1654,14 @@ export default function Index () {
   const retryOneTimeReminder = async (reminder: OneTimeReminder) => {
     if (!await requestReminderSubscription([reminder.type])) return
     const retryAt = new Date(Date.now() + 5 * 60 * 1000)
-    const next = normalizeReminderSettings({
+    const next = grantReminderSubscriptions({
       ...reminderSettings,
       enabled: true,
-      subscribeAccepted: true,
       items: { ...reminderSettings.items, [reminder.type]: true },
       oneTimeReminders: (reminderSettings.oneTimeReminders || []).map(item => item.id === reminder.id
         ? { ...item, scheduledAt: retryAt.getTime(), status: 'pending', sentAt: undefined, failedAt: undefined, failureReason: undefined }
         : item)
-    })
+    }, [reminder.type])
     if (!await saveOneTimeReminderSettings(next)) return
     Taro.showToast({ title: '已安排 5 分钟后重试', icon: 'success' })
   }
@@ -1644,69 +1792,40 @@ export default function Index () {
       scanType: ['qrCode'],
       success: async (res) => {
         const result = res.result || ''
-        const match = result.match(/familyCode=([A-Za-z0-9]+)/)
-        if (!match) {
-          Taro.showToast({ title: '不是有效的家庭二维码', icon: 'none' })
+        const token = decodeQueryValue(result.match(/(?:^|[?&])inviteToken=([^&\s]+)/)?.[1])
+        const inviteFamilyId = decodeQueryValue(result.match(/(?:^|[?&])inviteFamilyId=([^&\s]+)/)?.[1])
+        const invitedBabyName = decodeQueryValue(result.match(/(?:^|[?&])babyName=([^&\s]+)/)?.[1])
+        if (!token || !inviteFamilyId) {
+          Taro.showToast({ title: '请扫描创建者分享的邀请二维码', icon: 'none' })
           return
         }
-        const code = match[1]
         const role = familyRoles[joinRoleIndex] || '其他家人'
         const hadCloudFamily = familyCloudReady && Boolean(family.id)
         familySyncVersionRef.current += 1
         setFamilyCloudReady(false)
         Taro.showLoading({ title: '正在加入…' })
         try {
-          const joined = await joinFamilyByCode(code, role)
+          const joined = await joinFamilyByInvite(token, inviteFamilyId, role, invitedBabyName)
           if (joined) {
-            applyJoinedFamily(joined, '', role)
-            Taro.hideLoading()
+            applyJoinedFamily(joined, invitedBabyName, role)
             Taro.showToast({ title: '已加入家庭记录', icon: 'success' })
+          } else {
+            throw new Error('邀请已失效')
           }
         } catch (error) {
-          Taro.hideLoading()
           setFamilyCloudReady(hadCloudFamily)
           Taro.showModal({
             title: '加入失败',
-            content: familyJoinErrorMessage(error, '家庭号不存在或已失效，请确认后重试。'),
+            content: familyJoinErrorMessage(error, '邀请已失效，请让创建者重新分享新的邀请二维码。'),
             showCancel: false,
             confirmColor: '#f75b9c'
           })
+        } finally {
+          Taro.hideLoading()
         }
       },
       fail: () => {}
     })
-  }
-
-  const submitJoinFamilyCode = async () => {
-    const code = joinFamilyCode.trim()
-    if (code.length !== 6) {
-      Taro.showToast({ title: '请输入6位家庭号', icon: 'none' })
-      return
-    }
-    const role = familyRoles[joinRoleIndex] || '其他家人'
-    const hadCloudFamily = familyCloudReady && Boolean(family.id)
-    familySyncVersionRef.current += 1
-    setFamilyCloudReady(false)
-    Taro.showLoading({ title: '正在加入…' })
-    try {
-      const joined = await joinFamilyByCode(code, role)
-      if (joined) {
-        applyJoinedFamily(joined, '', role)
-        Taro.hideLoading()
-        Taro.showToast({ title: '已加入家庭记录', icon: 'success' })
-        setShowFamilyPanel(false)
-        setJoinFamilyCode('')
-      }
-    } catch (error) {
-      Taro.hideLoading()
-      setFamilyCloudReady(hadCloudFamily)
-      Taro.showModal({
-        title: '加入失败',
-        content: familyJoinErrorMessage(error, '家庭号不存在或已失效，请确认后重试。'),
-        showCancel: false,
-        confirmColor: '#f75b9c'
-      })
-    }
   }
 
   const refreshFamilyMembers = async () => {
@@ -1743,9 +1862,62 @@ export default function Index () {
     })
   }
 
+  const transferFamilyOwnership = (member: FamilyInfo['members'][number]) => {
+    const displayName = displayFamilyMemberName(member)
+    Taro.showModal({
+      title: '转让创建者身份',
+      content: `确定将创建者身份转让给${displayName}吗？转让后你将不能再管理宝宝资料、成员和用药计划。`,
+      confirmText: '转让',
+      confirmColor: '#f75b9c',
+      success: result => {
+        if (!result.confirm) return
+        void transferCloudFamilyOwnership(family.id, member.id)
+          .then(nextFamily => {
+            if (!nextFamily) throw new Error('转让未完成')
+            saveFamily(nextFamily)
+            Taro.showToast({ title: '已转让创建者身份', icon: 'success' })
+          })
+          .catch(error => {
+            const err = error as Error
+            Taro.showToast({ title: err.message || '转让失败', icon: 'none' })
+          })
+      }
+    })
+  }
+
+  const leaveCurrentFamily = () => {
+    if (isFamilyOwner) {
+      Taro.showToast({ title: '请先转让创建者身份', icon: 'none' })
+      return
+    }
+    Taro.showModal({
+      title: '退出当前家庭',
+      content: '退出后，本机的家庭、宝宝资料、记录、照护计划和提醒会一并清除。',
+      confirmText: '退出',
+      confirmColor: '#e75b68',
+      success: result => {
+        if (!result.confirm) return
+        void leaveCloudFamily(family.id)
+          .then(left => {
+            if (!left) throw new Error('退出未完成')
+            clearFamilyData('已退出家庭', '你已退出当前家庭。本机的家庭、宝宝资料、记录、照护计划和提醒已清除。')
+          })
+          .catch(error => {
+            const err = error as Error
+            Taro.showToast({ title: err.message || '退出失败', icon: 'none' })
+          })
+      }
+    })
+  }
+
   const copyInvitePath = async () => {
+    if (!family.members.some(member => member.isSelf && member.isOwner)) {
+      Taro.showToast({ title: '只有家庭创建者可以分享邀请', icon: 'none' })
+      return
+    }
     const targetFamily = familyCloudReady ? family : ensureFamily(baby.name)
     const token = inviteToken || await refreshInviteToken(targetFamily)
+    if (!token) return
     Taro.setClipboardData({
       data: buildInvitePath(targetFamily, token),
       success: () => Taro.showToast({ title: '邀请路径已复制', icon: 'success' })
@@ -1934,9 +2106,10 @@ export default function Index () {
     .filter(item => item.scheduledAt > Date.now() - 7 * 24 * 60 * 60 * 1000)
     .sort((first, second) => first.scheduledAt - second.scheduledAt)
   const activityItems = recordActivities
-  const familyPanelTabs = (familyCloudReady || isBabyInfoComplete(baby))
-    ? [{ label: '邀请家人', id: 0 }, { label: '扫一扫加入', id: 1 }, { label: '输入家庭号', id: 2 }]
-    : [{ label: '扫一扫加入', id: 1 }, { label: '输入家庭号', id: 2 }]
+  const isFamilyOwner = family.members.some(member => member.isSelf && member.isOwner)
+  const familyPanelTabs = familyCloudReady || (isFamilyOwner && isBabyInfoComplete(baby))
+    ? [{ label: '当前家庭', id: 0 }, { label: '扫一扫加入', id: 1 }]
+    : [{ label: '扫一扫加入', id: 1 }]
 
   return (
     <View className='home-page'>
@@ -2022,7 +2195,7 @@ export default function Index () {
             </View>
             <View className='stats-action-divider' />
             <View className={`stats-action stats-action--sync ${pendingSyncCount > 0 ? 'stats-action--sync-pending' : ''}`} onClick={() => void retryRecordSync()}>
-              {syncingRecords ? '正在同步…' : pendingSyncCount > 0 ? `${pendingSyncCount} 条待同步` : familyCloudReady ? '已云同步' : '记录仅保存在本机'}
+              {syncingRecords ? '正在同步…' : recordCloudError ? '云端读取失败' : pendingSyncCount > 0 ? `${pendingSyncCount} 条待同步` : familyCloudReady ? '已云同步' : '记录仅保存在本机'}
             </View>
           </View>
         </View>
@@ -2234,9 +2407,9 @@ export default function Index () {
           <View className='activity-log-panel' onTouchMove={stopModalTouchMove}>
             <Text className='editor-title'>操作日志</Text>
             <ScrollView className='activity-log-scroll' scrollY enableFlex showScrollbar={false} onTouchMove={stopModalTouchMove}>
-              {!familyCloudReady ? <Text className='activity-log-empty'>加入并同步家庭后，可查看成员的新增、修改和删除记录。</Text> : activityLogLoading ? <Text className='activity-log-empty'>正在读取操作日志...</Text> : activityItems.length ? activityItems.map(activity => <View className='activity-log-row' key={activity.id}><View><Text className='activity-log-title'>{activity.actorRole || activity.actorName} {activity.action === 'create' ? '新增了' : activity.action === 'update' ? '修改了' : '删除了'} {activity.title}</Text><Text className='activity-log-meta'>{new Date(activity.createdAt).toLocaleString()} · {activity.detail}</Text></View></View>) : <Text className='activity-log-empty'>暂无操作日志。</Text>}
+              {!familyCloudReady ? <Text className='activity-log-empty'>加入并同步家庭后，可查看成员的新增、修改和删除记录。</Text> : activityLogLoading ? <Text className='activity-log-empty'>正在读取操作日志...</Text> : activityLogError ? <Text className='activity-log-empty'>{activityLogError}</Text> : activityItems.length ? activityItems.map(activity => <View className='activity-log-row' key={activity.id}><View><Text className='activity-log-title'>{activity.actorRole || activity.actorName} {activity.action === 'create' ? '新增了' : activity.action === 'update' ? '修改了' : '删除了'} {activity.title}</Text><Text className='activity-log-meta'>{formatActivityTime(activity.createdAt)} · {activity.detail}</Text></View></View>) : <Text className='activity-log-empty'>暂无操作日志。</Text>}
             </ScrollView>
-            {familyCloudReady ? <View className='activity-log-pagination'><Text className={activityLogPage === 0 ? 'activity-log-page-btn activity-log-page-btn--disabled' : 'activity-log-page-btn'} onClick={() => activityLogPage > 0 && void loadActivityLogPage(activityLogPage - 1)}>上一页</Text><Text className='activity-log-page-num'>第 {activityLogPage + 1} 页</Text><Text className={activityLogHasMore ? 'activity-log-page-btn' : 'activity-log-page-btn activity-log-page-btn--disabled'} onClick={() => activityLogHasMore && void loadActivityLogPage(activityLogPage + 1)}>下一页</Text></View> : null}
+            {familyCloudReady ? <View className='activity-log-pagination'><Text className={activityLogPage === 0 || activityLogLoading ? 'activity-log-page-btn activity-log-page-btn--disabled' : 'activity-log-page-btn'} onClick={() => activityLogPage > 0 && !activityLogLoading && void loadActivityLogPage(activityLogPage - 1, activityLogCursors[activityLogPage - 1] || null)}>上一页</Text><Text className='activity-log-page-num'>第 {activityLogPage + 1} 页</Text><Text className={activityLogHasMore && !activityLogLoading ? 'activity-log-page-btn' : 'activity-log-page-btn activity-log-page-btn--disabled'} onClick={() => activityLogHasMore && !activityLogLoading && void loadActivityLogPage(activityLogPage + 1, activityLogCursors[activityLogPage + 1] || null)}>下一页</Text></View> : null}
             <View className='editor-actions'><View className='editor-btn editor-btn--ghost' onClick={returnToSettings}>返回设置</View><View className='editor-btn editor-btn--ghost' onClick={() => setShowActivityLog(false)}>关闭</View></View>
           </View>
         </View>
@@ -2270,7 +2443,7 @@ export default function Index () {
                   >
                     <View className='reminder-item-main' onClick={() => reminderDraft.enabled && toggleReminderItem(type)}>
                       <Text className='reminder-item-name'>{recordTypeLabels[type]}</Text>
-                      <Text className='reminder-item-status'>{reminderDraft.items[type] ? '已选择' : '未选择'}</Text>
+                      <Text className='reminder-item-status'>{reminderDraft.items[type] ? reminderDraft.subscriptionTypes?.[type] ? '本次已授权' : '待授权' : '未选择'}</Text>
                     </View>
                     <View
                       className={`reminder-time ${(!reminderDraft.enabled || !reminderDraft.items[type]) ? 'reminder-time--disabled' : ''}`}
@@ -2284,7 +2457,7 @@ export default function Index () {
               </View>
             </View>
 
-            <Text className='reminder-tip'>点击项目右侧时间，可管理每日提醒和该项目的一次性提醒。每次保存开启状态都会申请微信对下一次提醒的授权。</Text>
+            <Text className='reminder-tip'>点击项目右侧时间，可管理每日提醒和该项目的一次性提醒。发送成功后会消耗对应项目的本次授权，保存开启状态即可续订。</Text>
             </ScrollView>
 
             <View className='editor-actions editor-actions--three'>
@@ -2320,12 +2493,12 @@ export default function Index () {
                 {managedOneTimeReminders.filter(item => item.type === reminderManagerType).length > 0 ? (
                   <View className='one-time-reminder-list'>
                     {managedOneTimeReminders.filter(item => item.type === reminderManagerType).map(reminder => {
-                      const draft = oneTimeReminderDraftFrom(reminder)
+                      const reminderDraftValue = oneTimeReminderDraftFrom(reminder)
                       return (
-                        <View key={reminder.id} className='one-time-reminder-row' onClick={() => setOneTimeReminderDraft(draft)}>
+                        <View key={reminder.id} className='one-time-reminder-row' onClick={() => setOneTimeReminderDraft(reminderDraftValue)}>
                           <View className='one-time-reminder-main'>
                             <Text className='one-time-reminder-title'>{reminder.title}</Text>
-                            <Text className='one-time-reminder-meta'>{formatDateLabel(draft.date)} {draft.time} · {reminder.status === 'sent' ? '已发送' : reminder.status === 'failed' ? `发送失败${reminder.failureReason ? `：${reminder.failureReason}` : ''}` : '待发送'}</Text>
+                            <Text className='one-time-reminder-meta'>{formatDateLabel(reminderDraftValue.date)} {reminderDraftValue.time} · {reminder.status === 'sent' ? '已发送' : reminder.status === 'failed' ? `发送失败${reminder.failureReason ? `：${reminder.failureReason}` : ''}` : '待发送'}</Text>
                           </View>
                           {reminder.status === 'failed' ? <Text className='one-time-reminder-retry' onClick={event => { event.stopPropagation(); void retryOneTimeReminder(reminder) }}>重试</Text> : <Text className='editor-chevron'>›</Text>}
                         </View>
@@ -2424,7 +2597,7 @@ export default function Index () {
               ))}
             </View>
 
-            {familyTab === 0 && (
+            {familyTab === 0 && (familyCloudReady || isFamilyOwner) && (
               <ScrollView className='family-tab-content' scrollY enableFlex showScrollbar={false} onTouchMove={stopModalTouchMove}>
                 <View className='family-hero'>
                   <View>
@@ -2434,38 +2607,43 @@ export default function Index () {
                   <Text className='family-count'>{family.members.length}人</Text>
                 </View>
 
-                <View className='invite-tools'>
-                  <Text className='invite-status'>{inviteToken ? '邀请7天内有效' : '邀请链接生成中'}</Text>
-                  <View className='invite-tool-actions'>
-                    <Text className='invite-tool' onClick={copyInvitePath}>复制邀请路径</Text>
-                    <Text className='invite-tool' onClick={() => void refreshFamilyMembers()}>刷新成员</Text>
+                {isFamilyOwner && (
+                  <View className='invite-tools'>
+                    <Text className='invite-status'>{inviteToken ? '邀请二维码 7 天内有效' : '邀请链接生成中'}</Text>
+                    <View className='invite-tool-actions'>
+                      <Text className='invite-tool' onClick={copyInvitePath}>复制邀请路径</Text>
+                      <Text className='invite-tool' onClick={() => void refreshFamilyMembers()}>刷新成员</Text>
+                    </View>
                   </View>
-                </View>
+                )}
 
-                <View
-                  className={`family-code-toggle ${showFamilyCode ? 'family-code-toggle--open' : ''}`}
-                  onClick={() => setShowFamilyCode(!showFamilyCode)}
-                >
-                  <Text className='family-code-toggle-text'>家庭号与二维码</Text>
-                  <Text className='family-code-toggle-arrow'>{showFamilyCode ? '收起' : '展开'}</Text>
-                </View>
+                {isFamilyOwner && (
+                  <View
+                    className={`family-code-toggle ${showFamilyCode ? 'family-code-toggle--open' : ''}`}
+                    onClick={() => setShowFamilyCode(!showFamilyCode)}
+                  >
+                    <Text className='family-code-toggle-text'>家庭核对号与邀请二维码</Text>
+                    <Text className='family-code-toggle-arrow'>{showFamilyCode ? '收起' : '展开'}</Text>
+                  </View>
+                )}
 
-                {showFamilyCode && (
+                {isFamilyOwner && showFamilyCode && (
                   <View className='family-code-body'>
                     <View className='family-code-row' onClick={copyFamilyCode}>
                       <View>
-                        <Text className='family-code-label'>家庭号</Text>
+                        <Text className='family-code-label'>家庭核对号</Text>
                         <Text className='family-code'>{family.familyCode || family.id}</Text>
                       </View>
                       <Text className='family-code-copy'>复制</Text>
                     </View>
 
-                    {family.familyCode && (
+                    {inviteToken && (
                       <View className='family-qr-section'>
-                        <Text className='family-qr-label'>家庭二维码</Text>
+                        <Text className='family-qr-label'>邀请二维码</Text>
                         <View className='family-qr-box'>
                           {(() => {
-                            const matrix = generateQrMatrix(`familyCode=${family.familyCode}`)
+                            const payload = `inviteFamilyId=${encodeURIComponent(family.id)}&inviteToken=${encodeURIComponent(inviteToken)}&babyName=${encodeURIComponent(baby.name)}`
+                            const matrix = generateQrMatrix(payload)
                             return (
                               <View
                                 style={{
@@ -2491,7 +2669,7 @@ export default function Index () {
                             )
                           })()}
                         </View>
-                        <Text className='family-qr-save-hint'>家人扫码即可加入</Text>
+                        <Text className='family-qr-save-hint'>家人扫码后选择身份即可加入；二维码 7 天有效</Text>
                       </View>
                     )}
                   </View>
@@ -2510,8 +2688,11 @@ export default function Index () {
                         </View>
                         {member.isOwner ? (
                           <Text className='member-status'>创建者</Text>
-                        ) : family.members.some(item => item.isSelf && item.isOwner) ? (
-                          <Text className='member-remove' onClick={() => removeFamilyMember(member)}>移出</Text>
+                        ) : isFamilyOwner ? (
+                          <View className='member-actions'>
+                            <Text className='member-transfer' onClick={() => transferFamilyOwnership(member)}>转让</Text>
+                            <Text className='member-remove' onClick={() => removeFamilyMember(member)}>移出</Text>
+                          </View>
                         ) : (
                           <Text className='member-status'>已加入</Text>
                         )}
@@ -2520,7 +2701,7 @@ export default function Index () {
                   })}
                 </View>
 
-                <Text className='family-tip'>通过微信分享打开邀请后，家人会加入同一个家庭记录入口。记录会同步到微信云开发，并在家人设备上实时刷新。</Text>
+                <Text className='family-tip'>{isFamilyOwner ? '邀请二维码仅限一位家人使用，7 天内有效。记录会同步到微信云开发，并在家人设备上刷新。' : '你已加入当前家庭。退出后，本机的家庭资料、记录、照护计划和提醒会一并清除。'}</Text>
               </ScrollView>
             )}
 
@@ -2546,49 +2727,15 @@ export default function Index () {
               </ScrollView>
             )}
 
-            {familyTab === 2 && (
-              <ScrollView className='family-tab-content' scrollY enableFlex showScrollbar={false} onTouchMove={stopModalTouchMove}>
-                <View className='family-code-input-section'>
-                  <Text className='family-code-hint'>请输入对方分享的6位家庭号</Text>
-                  <View className='invite-box join-role-box'>
-                    <Text className='invite-title'>我的身份</Text>
-                    <Picker
-                      mode='selector'
-                      range={familyRoles}
-                      value={joinRoleIndex}
-                      onChange={(event) => setJoinRoleIndex(Number(event.detail.value))}
-                    >
-                      <View className='invite-role'>
-                        <Text>{familyRoles[joinRoleIndex]}</Text>
-                        <Text className='editor-chevron'>›</Text>
-                      </View>
-                    </Picker>
-                  </View>
-                  <Input
-                    className='join-code-input'
-                    type='number'
-                    maxlength={6}
-                    value={joinFamilyCode}
-                    placeholder='如：583721'
-                    placeholderClass='note-placeholder'
-                    onInput={(e) => {
-                      setJoinFamilyCode(String(e.detail.value))
-                      return e.detail.value
-                    }}
-                  />
-                </View>
-              </ScrollView>
-            )}
-
             <View className='editor-actions editor-actions--three'>
               <View className='editor-btn editor-btn--ghost' onClick={returnToSettings}>返回设置</View>
               <View className='editor-btn editor-btn--ghost' onClick={() => setShowFamilyPanel(false)}>关闭</View>
-              {familyTab === 0 ? (
+              {familyTab === 0 && isFamilyOwner ? (
                 <Button className='editor-btn editor-btn--share' openType='share'>邀请</Button>
-              ) : familyTab === 1 ? (
-                <View className='editor-btn' onClick={scanToJoinFamily}>扫一扫</View>
+              ) : familyTab === 0 ? (
+                <View className='editor-btn editor-btn--danger' onClick={leaveCurrentFamily}>退出家庭</View>
               ) : (
-                <View className='editor-btn' onClick={() => void submitJoinFamilyCode()}>加入</View>
+                <View className='editor-btn' onClick={scanToJoinFamily}>扫一扫</View>
               )}
             </View>
           </View>
@@ -2635,11 +2782,16 @@ export default function Index () {
             </View>
             <View className='editor-actions voice-review-actions'>
               <View className='editor-btn editor-btn--ghost' onClick={() => setVoiceReview(null)}>取消</View>
-              <View className='editor-btn editor-btn--ghost' onClick={() => {
-                const text = voiceReview.text
-                setVoiceReview(null)
-                void executeVoiceCommand(text)
-              }}>直接执行</View>
+              <View
+                className='editor-btn editor-btn--ghost'
+                onClick={() => {
+                  const text = voiceReview.text
+                  setVoiceReview(null)
+                  void executeVoiceCommand(text)
+                }}
+              >
+                直接执行
+              </View>
               <View className='editor-btn' onClick={saveVoiceCorrectionAndExecute}>纠错并执行</View>
             </View>
           </View>
@@ -2855,7 +3007,7 @@ export default function Index () {
               {editorTab === 'profile' ? (
                 <>
                   <View className='editor-btn editor-btn--ghost' onClick={() => setShowEditor(false)}>取消</View>
-                  <View className='editor-btn' onClick={saveBaby}>保存</View>
+                  <View className='editor-btn' onClick={() => void saveBaby()}>保存</View>
                 </>
               ) : (
                 <>

@@ -231,6 +231,10 @@ export function SelectRow ({
 }) {
   const safeInitial = Math.max(0, Math.min(initial, options.length - 1))
   const [index, setIndex] = useState(safeInitial)
+  const optionsKey = options.join('\u0000')
+  useEffect(() => {
+    setIndex(Math.max(0, Math.min(initial, options.length - 1)))
+  }, [initial, optionsKey, options.length])
   const changeValue = (nextIndex: number) => {
     setIndex(nextIndex)
     onChange?.(`${options[nextIndex]}${suffix}`, nextIndex)
@@ -414,6 +418,10 @@ export function VoiceFab ({
 
 export function NoteCard ({ placeholder, initialValue = '', onChange }: { placeholder: string; initialValue?: string; onChange?: (value: string) => void }) {
   const [value, setValue] = useState(initialValue)
+
+  useEffect(() => {
+    setValue(initialValue)
+  }, [initialValue])
 
   const clearValue = () => {
     if (!value) return

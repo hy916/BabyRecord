@@ -7,7 +7,11 @@ cloud.init({
   env: cloud.DYNAMIC_CURRENT_ENV
 })
 
+const db = cloud.database()
+const speechRateLimits = db.collection('speech_rate_limits')
 const env = process.env
+const speechRateWindowMs = 60 * 1000
+const speechRateLimit = Math.max(1, Math.min(20, Number(env.ASR_RATE_LIMIT_PER_MINUTE) || 8))
 
 function normalizeAudioBase64(audioBase64) {
   return String(audioBase64 || '')
@@ -21,6 +25,43 @@ function createRequestId () {
 
 function getAudioBuffer(audioBase64) {
   return Buffer.from(normalizeAudioBase64(audioBase64), 'base64')
+}
+
+function speechRateLimitId (openid) {
+  return crypto.createHash('sha256').update(`speech:${String(openid)}`).digest('hex')
+}
+
+async function runInTransaction (work) {
+  const transaction = await db.startTransaction()
+  try {
+    const result = await work(transaction)
+    await transaction.commit()
+    return result
+  } catch (error) {
+    await transaction.rollback().catch(() => {})
+    throw error
+  }
+}
+
+async function claimSpeechRequest (openid) {
+  const now = Date.now()
+  const id = speechRateLimitId(openid)
+  await runInTransaction(async transaction => {
+    const result = await transaction.collection('speech_rate_limits').doc(id).get().catch(() => null)
+    const current = result?.data
+    const windowStartedAt = Number(current?.windowStartedAt || 0)
+    const isNewWindow = now - windowStartedAt >= speechRateWindowMs
+    const count = isNewWindow ? 0 : Number(current?.count || 0)
+    if (count >= speechRateLimit) throw new Error('语音识别请求过于频繁，请稍后再试')
+    await transaction.collection('speech_rate_limits').doc(id).set({
+      data: {
+        openid,
+        windowStartedAt: isNewWindow ? now : windowStartedAt,
+        count: count + 1,
+        updatedAt: now
+      }
+    })
+  })
 }
 
 function parseWavInfo(buffer) {
@@ -136,7 +177,7 @@ async function recognizeXfyun(audioBase64) {
     let offset = 0
     let transcript = ''
     let completed = false
-    const timeout = setTimeout(() => finish(new Error('科大讯飞识别超时')), 70000)
+    const timeout = setTimeout(() => finish(new Error('科大讯飞识别超时')), 45000)
 
     const finish = (error, value = '') => {
       if (completed) return
@@ -199,7 +240,8 @@ async function getBaiduAccessToken(apiKey, secretKey) {
       grant_type: 'client_credentials',
       client_id: apiKey,
       client_secret: secretKey
-    }
+    },
+    timeout: 12000
   })
   return result.data.access_token
 }
@@ -229,7 +271,7 @@ async function recognizeBaidu(audioBase64) {
     speech,
     cuid: 'baby-record-miniprogram',
     dev_pid: 1537
-  })
+  }, { timeout: 12000 })
 
   const data = result.data
   if (data.err_no !== 0) {
@@ -259,7 +301,8 @@ async function recognizeTencent(audioBase64) {
       region: 'ap-beijing',
       profile: {
         httpProfile: {
-          endpoint: 'asr.tencentcloudapi.com'
+          endpoint: 'asr.tencentcloudapi.com',
+          reqTimeout: 12000
         }
       }
     })
@@ -310,21 +353,39 @@ async function recognizeWithFallback(audioBase64) {
   return { success: false, errors }
 }
 
-exports.main = async (event) => {
+exports.main = async (event = {}) => {
   const { audioBase64 } = event
+  const { OPENID } = cloud.getWXContext()
   const requestId = createRequestId()
   const startedAt = Date.now()
 
+  if (!OPENID) return { success: false, error: '未获取到微信用户身份', requestId }
   if (!audioBase64) {
     return { success: false, error: '缺少音频数据', requestId }
   }
 
-  const audioInfo = getAudioInfo(audioBase64)
+  const normalizedAudio = normalizeAudioBase64(audioBase64)
+  if (normalizedAudio.length > 4 * 1024 * 1024) {
+    return { success: false, error: '音频文件超过 3MB 限制', requestId }
+  }
+
+  const audioInfo = getAudioInfo(normalizedAudio)
   if (audioInfo.buffer.length <= 44) {
     return { success: false, error: '音频数据为空或不完整', requestId }
   }
+  try {
+    assertSupportedAudio(audioInfo)
+  } catch (error) {
+    return { success: false, error: error.message || '音频格式不受支持', requestId }
+  }
 
-  const result = await recognizeWithFallback(audioBase64)
+  try {
+    await claimSpeechRequest(OPENID)
+  } catch (error) {
+    return { success: false, error: error.message || '语音识别请求受限', requestId }
+  }
+
+  const result = await recognizeWithFallback(normalizedAudio)
   // Do not log audio content. These fields are enough to diagnose provider and format failures.
   console.log(JSON.stringify({
     event: 'speech_asr',

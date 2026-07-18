@@ -97,13 +97,21 @@ function sumFoodGram (records: BabyRecord[]) {
 }
 
 function breastSeconds (record: BabyRecord) {
+  const total = Number(record.meta?.totalSeconds || 0)
+  if (total > 0) return total
   const left = Number(record.meta?.leftSeconds || 0)
   const right = Number(record.meta?.rightSeconds || 0)
   if (left + right > 0) return left + right
   const leftMatch = record.detail.match(/左(\d{2}):(\d{2})/)
   const rightMatch = record.detail.match(/右(\d{2}):(\d{2})/)
   const minutes = (match: RegExpMatchArray | null) => match ? Number(match[1]) * 60 + Number(match[2]) : 0
-  return minutes(leftMatch) + minutes(rightMatch)
+  const clockSeconds = minutes(leftMatch) + minutes(rightMatch)
+  if (clockSeconds > 0) return clockSeconds
+  const readableSeconds = (side: '左' | '右') => {
+    const match = record.detail.match(new RegExp(`${side}(\\d+)(?:分钟|分)(?:(\\d+)秒?)?`))
+    return match ? Number(match[1]) * 60 + Number(match[2] || 0) : 0
+  }
+  return readableSeconds('左') + readableSeconds('右')
 }
 
 function sleepMinutes (record: BabyRecord) {

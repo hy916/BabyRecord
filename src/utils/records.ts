@@ -10,6 +10,7 @@ export type DateTimeValue = {
 
 export type BabyRecord = {
   id: string
+  clientId?: string
   type: RecordType
   icon: string
   title: string
@@ -40,7 +41,8 @@ export type RecordActivity = {
 
 export const recordsStorageKey = 'baby-records'
 const familyStorageKey = 'baby-family'
-const pendingRecordMutationsStorageKey = 'baby-record-pending-mutations'
+export const pendingRecordMutationsStorageKey = 'baby-record-pending-mutations'
+let lastRecordCloudError = ''
 
 export type RecordWatcher = {
   close: () => void | Promise<void>
@@ -64,19 +66,31 @@ type CloudRecord = BabyRecord & {
 type SaveRecordResponse = {
   record: CloudRecord
   deduplicated?: boolean
+  recordsVersion?: number
 }
 
 type ListRecordsResponse = {
   records: CloudRecord[]
+  recordsVersion?: number
 }
 
 type ListActivitiesResponse = {
   activities: Array<RecordActivity & { _id?: string }>
   hasMore?: boolean
+  nextCursor?: string | null
+}
+
+type RecordsVersionResponse = {
+  recordsVersion?: number
 }
 
 type MutateRecordResponse = {
   record?: CloudRecord
+  recordsVersion?: number
+}
+
+type DeleteRecordResponse = {
+  recordsVersion?: number
 }
 
 type PendingRecordMutation = {
@@ -84,7 +98,23 @@ type PendingRecordMutation = {
   action: 'save' | 'update' | 'delete'
   familyId: string
   record?: BabyRecord
+  expectedUpdatedAt?: number
   createdAt: number
+}
+
+export type RecordActivityPage = {
+  activities: RecordActivity[]
+  hasMore: boolean
+  nextCursor?: string | null
+  error?: string
+}
+
+const recordCloudVersions = new Map<string, number>()
+
+function cacheRecordCloudVersion (familyId: string | undefined, value: unknown) {
+  if (!familyId) return
+  const version = Number(value)
+  if (Number.isFinite(version) && version >= 0) recordCloudVersions.set(familyId, version)
 }
 
 export function pad (num: number) {
@@ -99,6 +129,22 @@ export function todayValue () {
 export function currentTimeValue () {
   const now = new Date()
   return `${pad(now.getHours())}:${pad(now.getMinutes())}`
+}
+
+export function formatActivityTime (value: number, now = new Date()) {
+  const target = new Date(value)
+  if (Number.isNaN(target.getTime())) return '时间未知'
+
+  const time = `${pad(target.getHours())}:${pad(target.getMinutes())}`
+  const targetDate = `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())}`
+  const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  const yesterdayDate = `${yesterday.getFullYear()}-${pad(yesterday.getMonth() + 1)}-${pad(yesterday.getDate())}`
+
+  if (targetDate === today) return `今天 ${time}`
+  if (targetDate === yesterdayDate) return `昨天 ${time}`
+  return `${target.getFullYear()}年${target.getMonth() + 1}月${target.getDate()}日 ${time}`
 }
 
 export function nowDateTime (): DateTimeValue {
@@ -139,6 +185,14 @@ export function getPendingRecordMutationCount (familyId?: string) {
   return getPendingRecordMutations().filter(item => !familyId || item.familyId === familyId).length
 }
 
+export function clearPendingRecordMutationsForFamily (familyId?: string) {
+  if (!familyId) {
+    Taro.removeStorageSync(pendingRecordMutationsStorageKey)
+    return
+  }
+  cachePendingRecordMutations(getPendingRecordMutations().filter(item => item.familyId !== familyId))
+}
+
 function cachePendingRecordMutations (pending: PendingRecordMutation[]) {
   Taro.setStorageSync(pendingRecordMutationsStorageKey, pending)
 }
@@ -166,6 +220,19 @@ function queueRecordMutation (mutation: Omit<PendingRecordMutation, 'createdAt'>
   if (existingIndex >= 0) pending.splice(existingIndex, 1, next)
   else pending.push(next)
   cachePendingRecordMutations(pending)
+}
+
+function errorMessage (error: unknown) {
+  if (error instanceof Error) return error.message
+  return String(error || '未知错误')
+}
+
+export function getLastRecordCloudError () {
+  return lastRecordCloudError
+}
+
+function isRecordConflict (error: unknown) {
+  return /RECORD_CONFLICT|记录已被其他成员修改|记录不存在或已被删除/.test(errorMessage(error))
 }
 
 function mergePendingRecords (records: BabyRecord[], familyId: string) {
@@ -253,27 +320,37 @@ async function syncPendingRecordMutations (familyId?: string) {
         })
         const saved = normalizeRecord(response.record)
         records = records.map(record => record.id === mutation.id ? saved : record)
+        cacheRecordCloudVersion(mutation.familyId, response.recordsVersion)
         changed = true
       } else if (mutation.action === 'update' && mutation.record) {
         const response = await callCloudFunction<MutateRecordResponse>('records', {
           action: 'update',
           id: mutation.id,
-          record: mutation.record
+          record: mutation.record,
+          expectedUpdatedAt: mutation.expectedUpdatedAt
         })
         const saved = response.record ? normalizeRecord(response.record) : mutation.record
         records = records.map(record => record.id === mutation.id ? saved : record)
+        cacheRecordCloudVersion(mutation.familyId, response.recordsVersion)
         changed = true
       } else if (mutation.action === 'delete') {
-        await callCloudFunction('records', {
+        const response = await callCloudFunction<DeleteRecordResponse>('records', {
           action: 'delete',
           id: mutation.id,
-          familyId: mutation.familyId
+          familyId: mutation.familyId,
+          expectedUpdatedAt: mutation.expectedUpdatedAt
         })
+        cacheRecordCloudVersion(mutation.familyId, response.recordsVersion)
         changed = true
       }
     } catch (error) {
-      console.warn('同步待处理记录失败，稍后重试', error)
-      remaining.push(mutation)
+      if (isRecordConflict(error)) {
+        console.warn('待同步记录与云端版本冲突，已保留云端版本', error)
+        changed = true
+      } else {
+        console.warn('同步待处理记录失败，稍后重试', error)
+        remaining.push(mutation)
+      }
     }
   }
 
@@ -290,12 +367,14 @@ export async function retryPendingRecordMutations (familyId?: string) {
 export async function saveRecord (record: Omit<BabyRecord, 'id' | 'createdAt'>) {
   const records = getRecords()
   const recorder = getCurrentRecorder()
+  const localId = `${Date.now()}-${Math.random().toString(16).slice(2)}`
   const next: BabyRecord = {
     ...record,
     familyId: record.familyId || recorder.familyId,
     authorName: record.authorName || recorder.authorName,
     authorRole: record.authorRole || recorder.authorRole,
-    id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    id: localId,
+    clientId: record.clientId || localId,
     createdAt: Date.now()
   }
 
@@ -306,7 +385,8 @@ export async function saveRecord (record: Omit<BabyRecord, 'id' | 'createdAt'>) 
         record: next
       })
       const saved = normalizeRecord(response.record)
-      cacheRecords([saved, ...records.filter(item => item.id !== saved.id)])
+      cacheRecordCloudVersion(next.familyId, response.recordsVersion)
+      cacheRecords([saved, ...records.filter(item => item.id !== next.id && item.id !== saved.id)])
       return saved
     } catch (error) {
       console.warn('保存云端记录失败，已加入待同步队列', error)
@@ -336,14 +416,26 @@ export async function updateRecord (id: string, patch: Partial<Omit<BabyRecord, 
       const response = await callCloudFunction<MutateRecordResponse>('records', {
         action: 'update',
         id,
-        record: next
+        record: next,
+        expectedUpdatedAt: current.updatedAt || current.createdAt
       })
       const saved = response.record ? normalizeRecord(response.record) : next
+      cacheRecordCloudVersion(next.familyId, response.recordsVersion)
       cacheRecords(records.map(item => item.id === id ? saved : item))
       return saved
     } catch (error) {
+      if (isRecordConflict(error)) {
+        console.warn('更新记录时发现云端版本已变化', error)
+        return null
+      }
       console.warn('更新云端记录失败，已加入待同步队列', error)
-      queueRecordMutation({ id: next.id, action: 'update', familyId: next.familyId, record: next })
+      queueRecordMutation({
+        id: next.id,
+        action: 'update',
+        familyId: next.familyId,
+        record: next,
+        expectedUpdatedAt: current.updatedAt || current.createdAt
+      })
     }
   }
 
@@ -358,14 +450,25 @@ export async function deleteRecord (id: string) {
 
   if (current.familyId && current.familyId === getCurrentCloudFamilyId() && initCloud()) {
     try {
-      await callCloudFunction('records', {
+      const response = await callCloudFunction<DeleteRecordResponse>('records', {
         action: 'delete',
         id,
-        familyId: current.familyId
+        familyId: current.familyId,
+        expectedUpdatedAt: current.updatedAt || current.createdAt
       })
+      cacheRecordCloudVersion(current.familyId, response.recordsVersion)
     } catch (error) {
+      if (isRecordConflict(error)) {
+        console.warn('删除记录时发现云端版本已变化', error)
+        return false
+      }
       console.warn('删除云端记录失败，已加入待同步队列', error)
-      queueRecordMutation({ id: current.id, action: 'delete', familyId: current.familyId })
+      queueRecordMutation({
+        id: current.id,
+        action: 'delete',
+        familyId: current.familyId,
+        expectedUpdatedAt: current.updatedAt || current.createdAt
+      })
     }
   }
 
@@ -404,21 +507,32 @@ export async function fetchRecordsFromCloud (familyId?: string) {
     })
     const records = mergePendingRecords(response.records.map(normalizeRecord), familyId)
     cacheRecords(records)
+    cacheRecordCloudVersion(familyId, response.recordsVersion)
+    lastRecordCloudError = ''
     return records
   } catch (error) {
     console.warn('读取云端记录失败，使用本地缓存', error)
+    lastRecordCloudError = errorMessage(error)
     return getRecords()
   }
 }
 
-export async function fetchRecordActivitiesFromCloud (familyId?: string, page = 0, pageSize = 20): Promise<{ activities: RecordActivity[], hasMore: boolean }> {
+async function fetchRecordsVersionFromCloud (familyId: string) {
+  const response = await callCloudFunction<RecordsVersionResponse>('records', {
+    action: 'getVersion',
+    familyId
+  })
+  return Number(response.recordsVersion) || 0
+}
+
+export async function fetchRecordActivitiesFromCloud (familyId?: string, cursor: string | null = null, pageSize = 20): Promise<RecordActivityPage> {
   if (!familyId || !initCloud()) return { activities: [], hasMore: false }
 
   try {
     const response = await callCloudFunction<ListActivitiesResponse>('records', {
       action: 'listActivities',
       familyId,
-      page,
+      cursor: cursor || undefined,
       pageSize
     })
     return {
@@ -427,12 +541,34 @@ export async function fetchRecordActivitiesFromCloud (familyId?: string, page = 
       id: activity.id || activity._id || `${activity.createdAt}-${activity.recordId}`,
       createdAt: toTimestamp(activity.createdAt)
       })),
-      hasMore: Boolean(response.hasMore)
+      hasMore: Boolean(response.hasMore),
+      nextCursor: response.nextCursor || null
     }
   } catch (error) {
     console.warn('读取协作记录失败', error)
-    return { activities: [], hasMore: false }
+    return { activities: [], hasMore: false, error: errorMessage(error) }
   }
+}
+
+export async function adoptUnassignedRecordsForFamily (familyId?: string) {
+  if (!familyId || !initCloud()) return 0
+
+  const existing = getRecords()
+  const pending = existing.filter(record => !record.familyId)
+  if (pending.length === 0) return 0
+
+  const adopted = pending.map(record => ({
+    ...record,
+    familyId,
+    clientId: record.clientId || record.id
+  }))
+  const adoptedById = new Map(adopted.map(record => [record.id, record]))
+  cacheRecords(existing.map(record => adoptedById.get(record.id) || record))
+  adopted.forEach(record => {
+    queueRecordMutation({ id: record.id, action: 'save', familyId, record })
+  })
+  await syncPendingRecordMutations(familyId)
+  return adopted.length
 }
 
 export function watchFamilyRecords (
@@ -443,17 +579,26 @@ export function watchFamilyRecords (
   if (!familyId || !initCloud()) return null
 
   let closed = false
-  const refresh = () => {
-    void fetchRecordsFromCloud(familyId)
-      .then(records => {
+  let refreshing = false
+  const refresh = async () => {
+    if (closed || refreshing) return
+    refreshing = true
+    try {
+      const pendingChanged = await syncPendingRecordMutations(familyId)
+      const version = await fetchRecordsVersionFromCloud(familyId)
+      const knownVersion = recordCloudVersions.get(familyId)
+      if (pendingChanged || knownVersion === undefined || knownVersion !== version) {
+        const records = await fetchRecordsFromCloud(familyId)
         if (!closed) onChange(records)
-      })
-      .catch(error => {
-        if (!closed) onError?.(error)
-      })
+      }
+    } catch (error) {
+      if (!closed) onError?.(error)
+    } finally {
+      refreshing = false
+    }
   }
-  const timer = setInterval(refresh, 15000)
-  refresh()
+  const timer = setInterval(() => { void refresh() }, 30000)
+  void refresh()
 
   return {
     close: () => {

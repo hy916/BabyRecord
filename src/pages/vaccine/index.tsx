@@ -40,6 +40,10 @@ export default function VaccinePage () {
       note
     }
     const saved = editingRecord ? await updateRecord(editingRecord.id, nextRecord) : await saveRecord(nextRecord)
+    if (!saved) {
+      Taro.showToast({ title: '记录已被其他成员修改，请刷新后重试', icon: 'none' })
+      return
+    }
     Taro.showToast({ title: isEditing ? '已更新' : '已保存', icon: 'success' })
     backAfterMutation(saved?.id)
   }
