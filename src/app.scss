@@ -25,6 +25,51 @@ textarea {
   pointer-events: none;
 }
 
+.sb-nav {
+  background: #fff;
+  border-bottom: 1rpx solid #eceef1;
+}
+
+.sb-nav-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 88rpx;
+}
+
+.sb-back {
+  position: absolute;
+  left: 12rpx;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 64rpx;
+  z-index: 2;
+}
+
+.sb-back-arrow {
+  font-size: 44rpx;
+  line-height: 1;
+  color: #000000;
+  font-weight: 500;
+}
+
+.sb-nav-title {
+  position: absolute;
+  left: 0;
+  right: 0;
+  text-align: center;
+  padding: 0 160rpx;
+  font-size: 34rpx;
+  font-weight: 500;
+  color: #000000;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .status-line {
   height: 82rpx;
   padding: 34rpx 54rpx 0;

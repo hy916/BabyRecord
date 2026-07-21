@@ -168,13 +168,21 @@ class SpeechManager {
   }
 
   private async processAudio(filePath: string): Promise<SpeechResult> {
+    let fileID: string | undefined
     try {
-      const fileData = await Taro.getFileSystemManager().readFileSync(filePath, 'base64')
+      // 先上传录音文件到云存储，拿到 fileID 再交给云函数，避免把整段音频 base64 化后
+      // 通过 callFunction 一次性 POST（base64 体积膨胀约 33%，且受 5MB 请求体限制）
+      const requestId = `rec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+      const uploadRes = await Taro.cloud.uploadFile({
+        cloudPath: `speech-audio/${requestId}.wav`,
+        filePath
+      })
+      fileID = uploadRes.fileID
 
       const result = await Taro.cloud.callFunction({
         name: 'speech-to-text',
         data: {
-          audioBase64: fileData
+          fileID
         }
       })
 
@@ -184,6 +192,11 @@ class SpeechManager {
       return {
         success: false,
         error: err.message || '语音识别失败'
+      }
+    } finally {
+      // 识别完成（无论成败）清理云存储上的临时录音文件
+      if (fileID) {
+        Taro.cloud.deleteFile({ fileList: [fileID] }).catch(() => {})
       }
     }
   }

@@ -8,5 +8,12 @@
     "BAIDU_SECRET_KEY": "",
     "TENCENT_SECRET_ID": "",
     "TENCENT_SECRET_KEY": ""
-  }
+  },
+  "triggers": [
+    {
+      "name": "keep-warm",
+      "type": "timer",
+      "config": "0 */1 * * * * *"
+    }
+  ]
 }

@@ -105,12 +105,6 @@ type OneTimeReminderDraft = {
   time: string
 }
 
-type VoiceReview = {
-  text: string
-  correctionFrom: string
-  correctionTo: string
-}
-
 const statRanges: Array<{ key: StatRange, label: string }> = [
   { key: 'today', label: '今日' },
   { key: 'yesterday', label: '昨日' },
@@ -565,7 +559,6 @@ export default function Index () {
   const [showSpeechVocabularyPanel, setShowSpeechVocabularyPanel] = useState(false)
   const [speechVocabulary, setSpeechVocabulary] = useState<SpeechVocabularyEntry[]>(() => getSpeechVocabulary())
   const [speechVocabularyDraft, setSpeechVocabularyDraft] = useState('')
-  const [voiceReview, setVoiceReview] = useState<VoiceReview | null>(null)
   const [recordDisplayCount, setRecordDisplayCount] = useState(5)
   const [recordDisplayMode, setRecordDisplayMode] = useState<RecordDisplayMode>(() => normalizeRecordDisplayMode(Taro.getStorageSync(recordDisplayModeStorageKey)))
   const [records, setRecords] = useState<BabyRecord[]>([])
@@ -1701,19 +1694,9 @@ export default function Index () {
       return
     }
 
-    const target = new Date(scheduledAt)
-    const label = `${target.getMonth() + 1}月${target.getDate()}日 ${String(target.getHours()).padStart(2, '0')}:${String(target.getMinutes()).padStart(2, '0')}`
     try {
-      const confirmed = await Taro.showModal({
-        title: '创建语音提醒',
-        content: `${label} 提醒${title}`,
-        confirmText: '创建',
-        confirmColor: '#f75b9c'
-      })
-      if (!confirmed.confirm) return
-
-      const accepted = await requestReminderSubscription([type])
-      if (!accepted) return
+      // 预约订阅消息授权（WeChat 原生系统弹窗，用于推送；不阻塞提醒创建）
+      await requestReminderSubscription([type]).catch(() => {})
 
       const synced = await scheduleOneTimeReminder({ type, scheduledAt, title })
       if (synced) {
@@ -1749,41 +1732,23 @@ export default function Index () {
       }
   }
 
-  const saveVoiceCorrectionAndExecute = () => {
-    if (!voiceReview) return
-    const from = voiceReview.correctionFrom.trim()
-    const to = voiceReview.correctionTo.trim()
-    if (!from || !to || from === to) {
-      Taro.showToast({ title: '请填写不同的纠错词', icon: 'none' })
-      return
-    }
-    const next = [...speechVocabulary, { from, to }]
-    saveSpeechVocabulary(next)
-    const normalized = getSpeechVocabulary()
-    setSpeechVocabulary(normalized)
-    const text = voiceReview.text
-    setVoiceReview(null)
-    void executeVoiceCommand(text)
-  }
-
   const handleVoiceComplete = async (result: SpeechResult) => {
-    if (result.success && result.result) {
-      setVoiceReview({ text: result.result, correctionFrom: '', correctionTo: '' })
-      return
-    }
-
     if (result.cancelled) {
       Taro.showToast({ title: result.error || '录音已取消', icon: 'none' })
       return
     }
-
-    const error = result.errors?.map(item => item.error).join('；') || result.error || '识别失败'
-    Taro.showModal({
-      title: '语音识别失败',
-      content: error,
-      showCancel: false,
-      confirmColor: '#f75b9c'
-    })
+    if (!result.success || !result.result) {
+      const error = result.errors?.map(item => item.error).join('；') || result.error || '识别失败'
+      Taro.showModal({
+        title: '语音识别失败',
+        content: error,
+        showCancel: false,
+        confirmColor: '#f75b9c'
+      })
+      return
+    }
+    // 识别成功：无需用户确认，直接执行并跳转到对应页面
+    void executeVoiceCommand(result.result)
   }
 
   const scanToJoinFamily = () => {
@@ -2763,36 +2728,6 @@ export default function Index () {
               <View className='editor-btn editor-btn--ghost' onClick={returnToSettings}>返回设置</View>
               <View className='editor-btn editor-btn--ghost' onClick={() => setShowSpeechVocabularyPanel(false)}>取消</View>
               <View className='editor-btn' onClick={saveSpeechVocabularyDraft}>保存</View>
-            </View>
-          </View>
-        </View>
-      )}
-
-      {voiceReview && (
-        <View className='editor-mask'>
-          <View className='modal-backdrop' catchMove />
-          <View className='baby-editor voice-review-panel' onTouchMove={stopModalTouchMove}>
-            <Text className='editor-title'>确认语音内容</Text>
-            <Text className='voice-vocabulary-hint'>可直接执行；遇到同音词时，填写下方两项即可同时加入词库。</Text>
-            <Input className='voice-review-input' value={voiceReview.text} maxlength={100} onInput={event => setVoiceReview({ ...voiceReview, text: String(event.detail.value) })} />
-            <View className='voice-review-correction'>
-              <Input className='voice-review-word' value={voiceReview.correctionFrom} placeholder='误识别词' placeholderClass='note-placeholder' maxlength={20} onInput={event => setVoiceReview({ ...voiceReview, correctionFrom: String(event.detail.value) })} />
-              <Text className='voice-review-arrow'>→</Text>
-              <Input className='voice-review-word' value={voiceReview.correctionTo} placeholder='正确词' placeholderClass='note-placeholder' maxlength={20} onInput={event => setVoiceReview({ ...voiceReview, correctionTo: String(event.detail.value) })} />
-            </View>
-            <View className='editor-actions voice-review-actions'>
-              <View className='editor-btn editor-btn--ghost' onClick={() => setVoiceReview(null)}>取消</View>
-              <View
-                className='editor-btn editor-btn--ghost'
-                onClick={() => {
-                  const text = voiceReview.text
-                  setVoiceReview(null)
-                  void executeVoiceCommand(text)
-                }}
-              >
-                直接执行
-              </View>
-              <View className='editor-btn' onClick={saveVoiceCorrectionAndExecute}>纠错并执行</View>
             </View>
           </View>
         </View>

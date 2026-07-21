@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Picker, Text, View } from '@tarojs/components'
-import Taro, { useRouter } from '@tarojs/taro'
+import Taro, { useDidShow, useRouter } from '@tarojs/taro'
 import { Card, DateTimeRow, NoteCard, PageShell, SelectRow, Tabs } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { enableFeedingReminderSubscription, getReminderSettings, saveFeedingReminderSettings } from '../../utils/reminder'
@@ -14,6 +14,12 @@ const tabs = [
   { key: 'breast', label: '母乳亲喂' },
   { key: 'bottle', label: '母乳瓶喂' }
 ]
+
+const lastFeedKindStorageKey = 'baby-last-feed-kind'
+
+function normalizeFeedKind (value: unknown): string {
+  return tabs.some(item => item.key === value) ? String(value) : 'formula'
+}
 
 const milkOptions = Array.from({ length: 60 }, (_, index) => String((index + 1) * 5))
 const durationOptions = Array.from({ length: 121 }, (_, index) => String(index))
@@ -74,9 +80,19 @@ export default function FeedPage () {
         date: /^\d{4}-\d{2}-\d{2}$/.test(String(voiceParams.date || '')) ? String(voiceParams.date) : defaultDateTime.date,
         time: /^\d{2}:\d{2}$/.test(String(voiceParams.time || '')) ? String(voiceParams.time) : defaultDateTime.time
       }
-  const initial = editingRecord ? editFeedKind : String(voiceParams.tab || router.params.tab || 'formula')
+  const [bootSession] = useState(() => editingRecord ? null : getBreastTimerSession())
+  const hasUnfinishedBreast = Boolean(bootSession && (bootSession.activeSide || bootSession.leftSeconds > 0 || bootSession.rightSeconds > 0))
+  const initial = editingRecord
+    ? editFeedKind
+    : hasUnfinishedBreast
+      ? 'breast'
+      : tabs.some(item => item.key === String(voiceParams.tab || router.params.tab))
+        ? String(voiceParams.tab || router.params.tab)
+        : normalizeFeedKind(Taro.getStorageSync(lastFeedKindStorageKey))
   const [initialTimerSession] = useState(() => {
-    if (editingRecord || initial !== 'breast') return null
+    if (editingRecord) return null
+    if (hasUnfinishedBreast) return bootSession
+    if (initial !== 'breast') return null
     return requestedTimerAction
       ? controlBreastTimer(requestedTimerAction, requestedTimerSide)
       : getBreastTimerSession()
@@ -113,8 +129,11 @@ export default function FeedPage () {
   const label = tabs.find(item => item.key === active)?.label || '奶粉喂养'
   const isEditing = Boolean(editingRecord)
 
+  const timingActiveRef = useRef(false)
+  timingActiveRef.current = activeSide != null && breastMode === 'auto' && !isEditing
+
   useEffect(() => {
-    if (!activeSide || !isBreast || breastMode !== 'auto') return undefined
+    if (!activeSide || breastMode !== 'auto' || isEditing) return undefined
 
     const timer = setInterval(() => {
       if (activeSide === 'left') {
@@ -125,10 +144,10 @@ export default function FeedPage () {
     }, 1000)
 
     return () => clearInterval(timer)
-  }, [activeSide, breastMode, isBreast])
+  }, [activeSide, breastMode, isEditing])
 
   useEffect(() => {
-    if (isEditing || !isBreast || breastMode !== 'auto') return
+    if (isEditing || !activeSide || breastMode !== 'auto') return
     saveBreastTimerSession({
       leftSeconds,
       rightSeconds,
@@ -136,9 +155,29 @@ export default function FeedPage () {
       lastSide: lastActiveSide,
       updatedAt: Date.now()
     })
-  }, [activeSide, breastMode, isBreast, isEditing, lastActiveSide, leftSeconds, rightSeconds])
+  }, [activeSide, breastMode, isEditing, lastActiveSide, leftSeconds, rightSeconds])
+
+  useDidShow(() => {
+    if (!timingActiveRef.current) return
+    const session = getBreastTimerSession()
+    if (!session) return
+    setLeftSeconds(session.leftSeconds)
+    setRightSeconds(session.rightSeconds)
+    setActiveSide(session.activeSide)
+    setLastActiveSide(session.lastSide)
+  })
+
+  useEffect(() => {
+    if (timingActiveRef.current) {
+      Taro.enableAlertBeforeUnload({ message: '返回其他页面或后台仍可持续自动计时' })
+    } else {
+      Taro.disableAlertBeforeUnload?.()
+    }
+    return () => { Taro.disableAlertBeforeUnload?.() }
+  }, [isBreast, breastMode, activeSide, isEditing])
 
   const save = async () => {
+    Taro.disableAlertBeforeUnload?.()
     const nextRecord = {
       type: 'feed' as const,
       icon: '🍼',
@@ -165,6 +204,31 @@ export default function FeedPage () {
       Taro.showToast({ title: '已保存', icon: 'success' })
     }
     backAfterMutation(saved?.id)
+  }
+  const changeFeedKind = (key: string) => {
+    setActive(key)
+    if (tabs.some(item => item.key === key)) {
+      Taro.setStorageSync(lastFeedKindStorageKey, key)
+    }
+  }
+  const handleBack = () => {
+    if (!timingActiveRef.current) {
+      Taro.navigateBack()
+      return
+    }
+    Taro.showModal({
+      title: '提示',
+      content: '返回其他页面或后台仍可持续自动计时',
+      confirmText: '确认',
+      cancelText: '取消',
+      confirmColor: '#f75b9c'
+    }).then(res => {
+      if (res.confirm) {
+        Taro.disableAlertBeforeUnload?.()
+        Taro.navigateBack()
+      }
+      // 取消 = 留在页面，继续计时（与系统弹窗「留下」一致）
+    })
   }
   const totalSeconds = leftSeconds + rightSeconds
   const toggleSide = (side: 'left' | 'right') => {
@@ -204,7 +268,8 @@ export default function FeedPage () {
   return (
     <PageShell
       title={isEditing ? '编辑喂奶' : '记录喂奶'}
-      tabs={<Tabs items={tabs} active={active} onChange={setActive} />}
+      onBack={handleBack}
+      tabs={<Tabs items={tabs} active={active} onChange={changeFeedKind} />}
       onSave={save}
       saveText={isEditing ? '保存修改' : '保存记录'}
       onDelete={editingRecord ? () => confirmDeleteRecord(editingRecord) : undefined}

@@ -56,17 +56,40 @@ export function NavBar ({ title }: { title: string }) {
   )
 }
 
+let cachedStatusBarHeight: number | null = null
+function getStatusBarHeight () {
+  if (cachedStatusBarHeight != null) return cachedStatusBarHeight
+  try {
+    cachedStatusBarHeight = (Taro.getWindowInfo?.() || Taro.getSystemInfoSync()).statusBarHeight || 20
+  } catch {
+    cachedStatusBarHeight = 20
+  }
+  return cachedStatusBarHeight
+}
+
 export function PageShell ({
   title,
   tabs,
   children,
   onSave,
   saveText = '保存记录',
-  onDelete
-}: Children & { title: string; tabs?: ReactNode; onSave?: () => void | Promise<void>; saveText?: string; onDelete?: () => void | Promise<void> }) {
+  onDelete,
+  onBack
+}: Children & { title: string; tabs?: ReactNode; onSave?: () => void | Promise<void>; saveText?: string; onDelete?: () => void | Promise<void>; onBack?: () => void }) {
   return (
     <View className='page-shell'>
-      <View className='sr-title'>{title}</View>
+      {onBack ? (
+        <View className='sb-nav' style={{ paddingTop: `${getStatusBarHeight()}px` }}>
+          <View className='sb-nav-bar'>
+            <View className='sb-back' onClick={onBack}>
+              <Text className='sb-back-arrow'>‹</Text>
+            </View>
+            <Text className='sb-nav-title'>{title}</Text>
+          </View>
+        </View>
+      ) : (
+        <View className='sr-title'>{title}</View>
+      )}
       {tabs}
       <View className='record-content'>{children}</View>
       <SaveButton onSave={onSave} saveText={saveText} onDelete={onDelete} />

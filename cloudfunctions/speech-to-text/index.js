@@ -8,6 +8,7 @@ cloud.init({
 })
 
 const db = cloud.database()
+const _ = db.command
 const speechRateLimits = db.collection('speech_rate_limits')
 const env = process.env
 const speechRateWindowMs = 60 * 1000
@@ -31,37 +32,56 @@ function speechRateLimitId (openid) {
   return crypto.createHash('sha256').update(`speech:${String(openid)}`).digest('hex')
 }
 
-async function runInTransaction (work) {
-  const transaction = await db.startTransaction()
-  try {
-    const result = await work(transaction)
-    await transaction.commit()
-    return result
-  } catch (error) {
-    await transaction.rollback().catch(() => {})
-    throw error
-  }
-}
-
 async function claimSpeechRequest (openid) {
   const now = Date.now()
   const id = speechRateLimitId(openid)
-  await runInTransaction(async transaction => {
-    const result = await transaction.collection('speech_rate_limits').doc(id).get().catch(() => null)
-    const current = result?.data
-    const windowStartedAt = Number(current?.windowStartedAt || 0)
-    const isNewWindow = now - windowStartedAt >= speechRateWindowMs
-    const count = isNewWindow ? 0 : Number(current?.count || 0)
-    if (count >= speechRateLimit) throw new Error('语音识别请求过于频繁，请稍后再试')
-    await transaction.collection('speech_rate_limits').doc(id).set({
+
+  // 原子自增限流：where 条件（窗口未过期且未超量）+ update 自增是单条数据库原子操作，
+  // 比事务更快，且能挡住同一 openid 并发请求的 TOCTOU 竞态（读后写会被绕过）
+  const incRes = await speechRateLimits.where({
+    _id: id,
+    windowStartedAt: _.gte(now - speechRateWindowMs),
+    count: _.lt(speechRateLimit)
+  }).update({
+    data: {
+      count: _.inc(1),
+      updatedAt: now
+    }
+  })
+
+  if (incRes.stats.updated > 0) return
+
+  // 未命中：窗口已过期（需重置）或已超量（拒绝）。读取当前状态判断
+  const cur = await speechRateLimits.doc(id).get().catch(() => ({ data: null }))
+  const current = cur.data
+  const windowStartedAt = Number(current?.windowStartedAt || 0)
+  const expired = now - windowStartedAt >= speechRateWindowMs
+
+  if (!expired) {
+    // 窗口未过期但原子自增未命中 → 已超量，真正限流
+    throw new Error('语音识别请求过于频繁，请稍后再试')
+  }
+
+  // 窗口过期 → 重置窗口并从 1 开始；并发抢先重置时 set 兜底重试一次原子自增
+  try {
+    await speechRateLimits.doc(id).set({
       data: {
         openid,
-        windowStartedAt: isNewWindow ? now : windowStartedAt,
-        count: count + 1,
+        windowStartedAt: now,
+        count: 1,
         updatedAt: now
       }
     })
-  })
+    return
+  } catch (e) {
+    const retry = await speechRateLimits.where({
+      _id: id,
+      windowStartedAt: _.gte(now - speechRateWindowMs),
+      count: _.lt(speechRateLimit)
+    }).update({ data: { count: _.inc(1), updatedAt: now } })
+    if (retry.stats.updated > 0) return
+    throw new Error('语音识别请求过于频繁，请稍后再试')
+  }
 }
 
 function parseWavInfo(buffer) {
@@ -208,7 +228,15 @@ async function recognizeXfyun(audioBase64) {
         payload.business = business
       }
       socket.send(JSON.stringify(payload))
-      if (offset < pcm.length) setTimeout(sendFrame, 40)
+      if (offset < pcm.length) {
+        // 尽快连续发送（按事件循环吞吐，而非实时速率），大幅压缩发送耗时；
+        // 当本地发送缓冲堆积超过 64KB 时等待 drain，避免压垮 WebSocket 缓冲区
+        if (socket.bufferedAmount > 64 * 1024) {
+          socket.once('drain', sendFrame)
+        } else {
+          setImmediate(sendFrame)
+        }
+      }
     }
 
     socket.on('open', sendFrame)
@@ -354,17 +382,34 @@ async function recognizeWithFallback(audioBase64) {
 }
 
 exports.main = async (event = {}) => {
-  const { audioBase64 } = event
   const { OPENID } = cloud.getWXContext()
   const requestId = createRequestId()
   const startedAt = Date.now()
 
+  // 预热/健康检查探针：定时触发器(keep-warm)或小程序启动预热时调用，轻量返回，不消耗识别额度
+  if (event.ping || event.triggerName === 'keep-warm') {
+    return { success: true, pong: true, requestId }
+  }
+
   if (!OPENID) return { success: false, error: '未获取到微信用户身份', requestId }
-  if (!audioBase64) {
+  if (!event.fileID && !event.audioBase64) {
     return { success: false, error: '缺少音频数据', requestId }
   }
 
-  const normalizedAudio = normalizeAudioBase64(audioBase64)
+  // 优先从云存储 fileID 下载（小程序端 wx.cloud.uploadFile 上传，避免 base64 体积膨胀与 5MB 请求体限制），
+  // 同时保留 audioBase64 直传作为兼容路径
+  let normalizedAudio
+  try {
+    if (event.fileID) {
+      const dl = await cloud.downloadFile({ fileID: event.fileID })
+      normalizedAudio = dl.fileContent.toString('base64')
+    } else {
+      normalizedAudio = normalizeAudioBase64(event.audioBase64)
+    }
+  } catch (error) {
+    return { success: false, error: `音频读取失败: ${error.message || error}`, requestId }
+  }
+
   if (normalizedAudio.length > 4 * 1024 * 1024) {
     return { success: false, error: '音频文件超过 3MB 限制', requestId }
   }
