@@ -1857,6 +1857,10 @@
   height: 780rpx;
 }
 
+.quick-panel--expanded.quick-panel--rows-4 {
+  height: 996rpx;
+}
+
 .quick-panel--expanded.quick-panel--configuring {
   height: 460rpx;
 }
@@ -1945,6 +1949,10 @@
 
 .quick-panel--expanded.quick-panel--rows-3 .quick-grid-wrap {
   max-height: 626rpx;
+}
+
+.quick-panel--expanded.quick-panel--rows-4 .quick-grid-wrap {
+  max-height: 842rpx;
 }
 
 .quick-card {
