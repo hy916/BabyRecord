@@ -5,7 +5,8 @@ import { Card, DateTimeRow, NoteCard, PageShell, SelectRow } from '../../compone
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
 import { useAppShare } from '../../utils/app-share'
-import { dateTimeFromVoiceParams } from '../../utils/voice-date-time'
+import { dateTimeFromVoiceParams, decodeVoiceParams } from '../../utils/voice-date-time'
+import { useVoicePageDiagnostics } from '../../utils/speech-diagnostics'
 import './index.scss'
 
 const foods = [
@@ -35,7 +36,7 @@ export default function FoodPage () {
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'food')
   const detailParts = (editingRecord?.detail || '').split(' · ')
-  const voiceParams = !editingRecord ? router.params : {}
+  const voiceParams = !editingRecord ? decodeVoiceParams(router.params) : {}
   const voiceDateTime = dateTimeFromVoiceParams(voiceParams)
   const initialFoodType = String(editingRecord?.meta?.foodType || detailParts[0] || voiceParams.foodType || '谷物')
   const initialReaction = String(editingRecord?.meta?.reaction || reactions.find(([, label]) => editingRecord?.detail.includes(label))?.[1] || voiceParams.reaction || '')
@@ -51,6 +52,14 @@ export default function FoodPage () {
   const [unit, setUnit] = useState(initialUnit)
   const [note, setNote] = useState(editingRecord?.note || String(voiceParams.note || ''))
   const isEditing = Boolean(editingRecord)
+  useVoicePageDiagnostics('food', voiceParams, {
+    date: time.date,
+    time: time.time,
+    foodType,
+    amount,
+    unit,
+    reaction
+  })
   const save = async () => {
     const nextRecord = {
       type: 'food' as const,

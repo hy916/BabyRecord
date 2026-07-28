@@ -37,16 +37,32 @@ function userPreferenceId (openid) {
   return crypto.createHash('sha256').update(`preference:${String(openid)}`).digest('hex')
 }
 
-async function runInTransaction (work) {
-  const transaction = await db.startTransaction()
-  try {
-    const result = await work(transaction)
-    await transaction.commit()
-    return result
-  } catch (error) {
-    await transaction.rollback().catch(() => {})
-    throw error
+async function runInTransaction (work, { retries = 3 } = {}) {
+  let lastError
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const transaction = await db.startTransaction()
+    try {
+      const result = await work(transaction)
+      await transaction.commit()
+      return result
+    } catch (error) {
+      await transaction.rollback().catch(() => {})
+      lastError = error
+      // 并发写冲突（同一份 family_bindings 被两个 ensureFamily 同时写）
+      // 属于瞬时错误，回退后重试即可，无需上抛失败。
+      const message = String((error && error.message) || error)
+      if (
+        message.includes('TransactionConflict') ||
+        message.includes('ResourceUnavailable.TransactionConflict') ||
+        message.includes('-501001')
+      ) {
+        await new Promise(resolve => setTimeout(resolve, 60 + Math.random() * 120))
+        continue
+      }
+      throw error
+    }
   }
+  throw lastError
 }
 
 async function generateUniqueFamilyCode () {

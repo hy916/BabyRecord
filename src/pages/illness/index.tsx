@@ -5,7 +5,8 @@ import { Card, DateTimeRow, NoteCard, PageShell, SelectRow } from '../../compone
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
 import { useAppShare } from '../../utils/app-share'
-import { dateTimeFromVoiceParams } from '../../utils/voice-date-time'
+import { dateTimeFromVoiceParams, decodeVoiceParams } from '../../utils/voice-date-time'
+import { useVoicePageDiagnostics } from '../../utils/speech-diagnostics'
 import './index.scss'
 
 const symptoms = ['发热', '咳嗽', '流鼻涕', '腹泻', '呕吐', '皮疹', '其他']
@@ -17,7 +18,7 @@ export default function IllnessPage () {
   const router = useRouter()
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'illness')
-  const voiceParams = !editingRecord ? router.params : {}
+  const voiceParams = !editingRecord ? decodeVoiceParams(router.params) : {}
   const voiceDateTime = dateTimeFromVoiceParams(voiceParams)
   const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : voiceDateTime)
   const [symptom, setSymptom] = useState(String(editingRecord?.meta?.symptom || voiceParams.symptom || '发热'))
@@ -33,6 +34,13 @@ export default function IllnessPage () {
   const [temperature, setTemperature] = useState(initialTemperature)
   const [note, setNote] = useState(editingRecord?.note || String(voiceParams.note || ''))
   const isEditing = Boolean(editingRecord)
+  useVoicePageDiagnostics('illness', voiceParams, {
+    date: time.date,
+    time: time.time,
+    symptom,
+    severity,
+    temperature
+  })
 
   const save = async () => {
     const nextRecord = {

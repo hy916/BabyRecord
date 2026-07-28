@@ -5,7 +5,8 @@ import { DateTimeRow, NoteCard, PageShell, Card } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
 import { useAppShare } from '../../utils/app-share'
-import { dateTimeFromVoiceParams } from '../../utils/voice-date-time'
+import { dateTimeFromVoiceParams, decodeVoiceParams } from '../../utils/voice-date-time'
+import { useVoicePageDiagnostics } from '../../utils/speech-diagnostics'
 import './index.scss'
 
 export default function SleepPage () {
@@ -14,7 +15,7 @@ export default function SleepPage () {
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'sleep')
   const detailMatch = editingRecord?.detail.match(/(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})/)
-  const voiceParams = !editingRecord ? router.params : {}
+  const voiceParams = !editingRecord ? decodeVoiceParams(router.params) : {}
   const voiceDateTime = dateTimeFromVoiceParams(voiceParams)
   const voiceSleepTime = voiceParams.sleepTime as string | undefined
   const voiceWakeTime = voiceParams.wakeTime as string | undefined
@@ -34,6 +35,12 @@ export default function SleepPage () {
   const [wakeAt, setWakeAt] = useState<DateTimeValue | undefined>(initialWakeAt)
   const [note, setNote] = useState(editingRecord?.note || String(voiceParams.note || ''))
   const isEditing = Boolean(editingRecord)
+  useVoicePageDiagnostics('sleep', voiceParams, {
+    sleepDate: sleepAt.date,
+    sleepTime: sleepAt.time,
+    wakeDate: wakeAt?.date || '',
+    wakeTime: wakeAt?.time || ''
+  })
   const save = async () => {
     const nextRecord = {
       type: 'sleep' as const,

@@ -171,8 +171,8 @@ function getXfyunAuthUrl (apiKey, secretKey) {
   return {
     url: `wss://${host}/v2/iat?${query.toString()}`,
     business: usePatchModel
-      ? { language: 'zh_cn', domain: 'iat_patch', accent: 'mandarin', vad_eos: 10000, patch_id: env.XFYUN_PATCH_ID }
-      : { language: 'zh_cn', domain: 'iat', accent: 'mandarin', vad_eos: 10000 }
+      ? { language: 'zh_cn', domain: 'iat_patch', accent: 'mandarin', vad_eos: 3000, patch_id: env.XFYUN_PATCH_ID }
+      : { language: 'zh_cn', domain: 'iat', accent: 'mandarin', vad_eos: 3000 }
   }
 }
 
@@ -203,13 +203,21 @@ async function recognizeXfyun(audioBase64) {
       if (completed) return
       completed = true
       clearTimeout(timeout)
+      if (intervalId) { clearInterval(intervalId); intervalId = null }
       if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close()
       if (error) reject(error)
       else if (!value.trim()) reject(new Error('科大讯飞识别结果为空'))
       else resolve(value.trim())
     }
 
-    const sendFrame = () => {
+    // 讯飞 iat 要求客户端以"近似实时"的节奏发送音频帧：
+    // 1280 字节 @ 16kHz/16bit = 40ms 音频。实测 20ms/帧最稳且更快（发送占用减半），
+    // 既能让讯飞持续收到数据不触发 server read msg timeout，又把纯发送耗时压下来。
+    // 切勿用 setImmediate 快发 + drain 背压——本地缓冲堆积触发 drain 等待会让发送卡死。
+    const frameIntervalMs = 20
+    let intervalId = null
+
+    const sendNext = () => {
       if (completed || socket.readyState !== WebSocket.OPEN) return
       const start = offset
       const chunk = pcm.subarray(offset, offset + frameSize)
@@ -228,18 +236,16 @@ async function recognizeXfyun(audioBase64) {
         payload.business = business
       }
       socket.send(JSON.stringify(payload))
-      if (offset < pcm.length) {
-        // 尽快连续发送（按事件循环吞吐，而非实时速率），大幅压缩发送耗时；
-        // 当本地发送缓冲堆积超过 64KB 时等待 drain，避免压垮 WebSocket 缓冲区
-        if (socket.bufferedAmount > 64 * 1024) {
-          socket.once('drain', sendFrame)
-        } else {
-          setImmediate(sendFrame)
-        }
+      if (offset >= pcm.length && intervalId) {
+        clearInterval(intervalId)
+        intervalId = null
       }
     }
 
-    socket.on('open', sendFrame)
+    socket.on('open', () => {
+      sendNext() // 立即发首帧，建立 iat 会话
+      intervalId = setInterval(sendNext, frameIntervalMs)
+    })
     socket.on('message', raw => {
       try {
         const data = JSON.parse(String(raw))
@@ -254,14 +260,28 @@ async function recognizeXfyun(audioBase64) {
         finish(new Error(`科大讯飞返回解析失败: ${error.message}`))
       }
     })
-    socket.on('error', error => finish(new Error(`科大讯飞连接失败: ${error.message}`)))
-    socket.on('close', () => {
-      if (!completed) finish(new Error('科大讯飞连接意外关闭'))
+    socket.on('error', error => {
+      const detail = error && error.code ? `${error.code}: ${error.message}` : (error && error.message ? error.message : String(error))
+      finish(new Error(`科大讯飞连接失败: ${detail}`))
+    })
+    socket.on('close', (code, reason) => {
+      if (!completed) {
+        const reasonStr = reason && reason.length ? String(reason) : ''
+        finish(new Error(`科大讯飞连接意外关闭(code=${code != null ? code : '未知'}, reason=${reasonStr || '空'}, 已发=${offset}/${pcm.length})`))
+      }
     })
   })
 }
 
+let baiduTokenCache = { token: null, expiresAt: 0 }
+
 async function getBaiduAccessToken(apiKey, secretKey) {
+  const now = Date.now()
+  // 百度 access_token 有效期约 30 天；缓存到模块内存，过期前 5 分钟才刷新，
+  // 避免每次识别都白跑一趟 OAuth 往返（这是百度路径此前耗时的主要来源之一）
+  if (baiduTokenCache.token && baiduTokenCache.expiresAt > now + 5 * 60 * 1000) {
+    return baiduTokenCache.token
+  }
   const url = 'https://aip.baidubce.com/oauth/2.0/token'
   const result = await axios.post(url, null, {
     params: {
@@ -271,6 +291,8 @@ async function getBaiduAccessToken(apiKey, secretKey) {
     },
     timeout: 12000
   })
+  const expiresIn = Number(result.data.expires_in) || 30 * 24 * 3600
+  baiduTokenCache = { token: result.data.access_token, expiresAt: now + expiresIn * 1000 }
   return result.data.access_token
 }
 
@@ -372,7 +394,7 @@ async function recognizeWithFallback(audioBase64) {
   for (const provider of configuredOrder) {
     try {
       const result = await recognizers[provider](audioBase64)
-      return { success: true, result, provider }
+      return { success: true, result, provider, errors }
     } catch (e) {
       errors.push({ provider, error: e.message })
     }
@@ -396,8 +418,11 @@ exports.main = async (event = {}) => {
     return { success: false, error: '缺少音频数据', requestId }
   }
 
-  // 优先从云存储 fileID 下载（小程序端 wx.cloud.uploadFile 上传，避免 base64 体积膨胀与 5MB 请求体限制），
-  // 同时保留 audioBase64 直传作为兼容路径
+  // 限流 claim 只依赖 OPENID，与音频准备（下载 fileID 或收 base64）并行，省掉串行等待
+  let claimError = null
+  const claimTask = claimSpeechRequest(OPENID).catch(e => { claimError = e })
+
+  const tPrepStart = Date.now()
   let normalizedAudio
   try {
     if (event.fileID) {
@@ -409,6 +434,7 @@ exports.main = async (event = {}) => {
   } catch (error) {
     return { success: false, error: `音频读取失败: ${error.message || error}`, requestId }
   }
+  const prepareMs = Date.now() - tPrepStart
 
   if (normalizedAudio.length > 4 * 1024 * 1024) {
     return { success: false, error: '音频文件超过 3MB 限制', requestId }
@@ -424,13 +450,17 @@ exports.main = async (event = {}) => {
     return { success: false, error: error.message || '音频格式不受支持', requestId }
   }
 
+  // 取限流结果（此时通常与音频准备已并行完成）
   try {
-    await claimSpeechRequest(OPENID)
+    await claimTask
   } catch (error) {
     return { success: false, error: error.message || '语音识别请求受限', requestId }
   }
+  const claimMs = Date.now() - tPrepStart // 与 prepare 并行，数值含两者重叠
 
+  const tRecStart = Date.now()
   const result = await recognizeWithFallback(normalizedAudio)
+  const recognizeMs = Date.now() - tRecStart
   // Do not log audio content. These fields are enough to diagnose provider and format failures.
   console.log(JSON.stringify({
     event: 'speech_asr',
@@ -441,7 +471,11 @@ exports.main = async (event = {}) => {
     sampleRate: audioInfo.sampleRate,
     bytes: audioInfo.buffer.length,
     elapsedMs: Date.now() - startedAt,
-    failedProviders: result.errors?.map(item => item.provider) || []
+    prepareMs,
+    claimMs,
+    recognizeMs,
+    failedProviders: (result.errors || []).map(item => item.provider),
+    fallbackErrors: (result.errors || []).map(item => item.error)
   }))
   return { ...result, requestId }
 }

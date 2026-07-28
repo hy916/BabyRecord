@@ -170,20 +170,37 @@ class SpeechManager {
   private async processAudio(filePath: string): Promise<SpeechResult> {
     let fileID: string | undefined
     try {
-      // 先上传录音文件到云存储，拿到 fileID 再交给云函数，避免把整段音频 base64 化后
-      // 通过 callFunction 一次性 POST（base64 体积膨胀约 33%，且受 5MB 请求体限制）
-      const requestId = `rec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-      const uploadRes = await Taro.cloud.uploadFile({
-        cloudPath: `speech-audio/${requestId}.wav`,
-        filePath
+      // 优先把录音直接读成 base64 传给云函数（audioBase64 直传），
+      // 省掉「小程序上传云存储 → 云函数再下载」这一来一回（约 900ms）。
+      // 语音记录都是短句，base64 通常远小于 1MB；若超过阈值（长录音），
+      // 回退到 fileID 上传路径，避免 callFunction 请求体过大失败。
+      const fs = Taro.getFileSystemManager()
+      // readFile 是回调式 API（Taro 不会把对象方法 promise 化），显式包裹 Promise 最稳
+      const base64 = await new Promise<string>((resolve, reject) => {
+        fs.readFile({
+          filePath,
+          encoding: 'base64',
+          success: (res: any) => resolve(res?.data || ''),
+          fail: (err: any) => reject(new Error(err?.errMsg || '读取录音文件失败'))
+        })
       })
-      fileID = uploadRes.fileID
+
+      let data: Record<string, string>
+      if (base64 && base64.length < 1024 * 1024) {
+        data = { audioBase64: base64 }
+      } else {
+        const requestId = `rec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+        const uploadRes = await Taro.cloud.uploadFile({
+          cloudPath: `speech-audio/${requestId}.wav`,
+          filePath
+        })
+        fileID = uploadRes.fileID
+        data = { fileID }
+      }
 
       const result = await Taro.cloud.callFunction({
         name: 'speech-to-text',
-        data: {
-          fileID
-        }
+        data
       })
 
       return result.result as SpeechResult
@@ -194,7 +211,7 @@ class SpeechManager {
         error: err.message || '语音识别失败'
       }
     } finally {
-      // 识别完成（无论成败）清理云存储上的临时录音文件
+      // 仅清理走 fileID 上传路径的临时文件（audioBase64 直传无需清理）
       if (fileID) {
         Taro.cloud.deleteFile({ fileList: [fileID] }).catch(() => {})
       }

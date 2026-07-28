@@ -7,7 +7,8 @@ import { DateTimeValue, fetchRecordsFromCloud, getRecords, saveRecord, todayValu
 import { fetchCareDataFromCloud, getCareData, getMedicinePlans, medicinePlanDailyTarget, medicinePlanOverallProgress, medicinePlanProgress, saveMedicinePlans, type MedicinePlan } from '../../utils/care'
 import { getCachedFamily } from '../../utils/family'
 import { useAppShare } from '../../utils/app-share'
-import { dateTimeFromVoiceParams } from '../../utils/voice-date-time'
+import { dateTimeFromVoiceParams, decodeVoiceParams } from '../../utils/voice-date-time'
+import { useVoicePageDiagnostics } from '../../utils/speech-diagnostics'
 import './index.scss'
 
 const units = ['mL', 'mg', 'mcg', 'IU', '单位', '片', '包', '滴', '粒', '丸', '喷', '其他']
@@ -80,7 +81,7 @@ export default function MedicinePage () {
   const router = useRouter()
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'medicine')
-  const voiceParams = !editingRecord ? router.params : {}
+  const voiceParams = !editingRecord ? decodeVoiceParams(router.params) : {}
   const voiceDateTime = dateTimeFromVoiceParams(voiceParams)
   const [plans, setPlans] = useState(getMedicinePlans)
   const [planRecords, setPlanRecords] = useState(getRecords)
@@ -96,6 +97,14 @@ export default function MedicinePage () {
   const [showPlanManager, setShowPlanManager] = useState(false)
   const [planEditor, setPlanEditor] = useState<PlanDraft | null>(null)
   const isEditing = Boolean(editingRecord)
+  useVoicePageDiagnostics('medicine', voiceParams, {
+    date: time.date,
+    time: time.time,
+    name,
+    dosage,
+    unit,
+    route
+  })
   const family = getCachedFamily()
   const familyId = family?.cloudReady ? family.id : ''
   // Medication plans are shared care data: any active family member can maintain them.

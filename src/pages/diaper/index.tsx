@@ -3,8 +3,10 @@ import { Text, View } from '@tarojs/components'
 import Taro, { useRouter } from '@tarojs/taro'
 import { Card, DateTimeRow, NoteCard, PageShell, Segment } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
-import { DateTimeValue, nowDateTime, saveRecord, updateRecord } from '../../utils/records'
+import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
 import { useAppShare } from '../../utils/app-share'
+import { dateTimeFromVoiceParams, decodeVoiceParams } from '../../utils/voice-date-time'
+import { useVoicePageDiagnostics } from '../../utils/speech-diagnostics'
 import './index.scss'
 
 const peeColors = [
@@ -33,15 +35,11 @@ export default function DiaperPage () {
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'diaper')
   const detail = editingRecord?.detail || ''
-  const voiceParams = !editingRecord ? router.params : {}
+  const voiceParams = !editingRecord ? decodeVoiceParams(router.params) : {}
   const voiceStatus = voiceParams.status as string | undefined
-  const defaultDateTime = nowDateTime()
   const voiceDateTime: DateTimeValue = editingRecord
     ? { date: editingRecord.date, time: editingRecord.time }
-    : {
-        date: /^\d{4}-\d{2}-\d{2}$/.test(String(voiceParams.date || '')) ? String(voiceParams.date) : defaultDateTime.date,
-        time: /^\d{2}:\d{2}$/.test(String(voiceParams.time || '')) ? String(voiceParams.time) : defaultDateTime.time
-      }
+    : dateTimeFromVoiceParams(voiceParams)
   const initialStatus = editingRecord
     ? String(editingRecord.meta?.diaperStatus || (detail.includes('小便+大便') ? 'both' : detail.includes('大便') ? 'stool' : 'pee'))
     : (voiceStatus || 'both')
@@ -54,6 +52,14 @@ export default function DiaperPage () {
   const [stoolColor, setStoolColor] = useState(initialStoolColor)
   const [time, setTime] = useState<DateTimeValue>(voiceDateTime)
   const [note, setNote] = useState(editingRecord?.note || String(voiceParams.note || ''))
+  useVoicePageDiagnostics('diaper', voiceParams, {
+    date: time.date,
+    time: time.time,
+    status,
+    peeColor,
+    stoolTag,
+    stoolColor
+  })
   const showPee = status === 'pee' || status === 'both'
   const showStool = status === 'stool' || status === 'both'
   const statusLabel = status === 'pee' ? '小便' : status === 'stool' ? '大便' : '小便+大便'

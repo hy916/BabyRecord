@@ -1,0 +1,21 @@
+.skeleton-timeline {
+  padding: 8px 0;
+}
+
+.skeleton-line {
+  height: 84px;
+  border-radius: 16px;
+  margin-bottom: 16px;
+  background: linear-gradient(90deg, #ececec 25%, #f5f5f5 37%, #ececec 63%);
+  background-size: 400% 100%;
+  animation: skeleton-loading 1.4s ease infinite;
+}
+
+@keyframes skeleton-loading {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}

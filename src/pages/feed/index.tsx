@@ -4,9 +4,12 @@ import Taro, { useDidShow, useRouter } from '@tarojs/taro'
 import { Card, DateTimeRow, NoteCard, PageShell, SelectRow, Tabs } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { enableFeedingReminderSubscription, getReminderSettings, saveFeedingReminderSettings } from '../../utils/reminder'
-import { DateTimeValue, nowDateTime, saveRecord, updateRecord } from '../../utils/records'
+import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
 import { useAppShare } from '../../utils/app-share'
 import { clearBreastTimerSession, controlBreastTimer, getBreastTimerSession, saveBreastTimerSession, type BreastTimerAction, type BreastTimerSide } from '../../utils/feeding-timer'
+import { dateTimeFromVoiceParams, decodeVoiceParams } from '../../utils/voice-date-time'
+import { useVoicePageDiagnostics } from '../../utils/speech-diagnostics'
+import { isFeedKind, resolveFeedInitialKind } from '../../utils/voice-routing'
 import './index.scss'
 
 const tabs = [
@@ -66,35 +69,33 @@ export default function FeedPage () {
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'feed')
   const editFeedKind = feedKindFromRecord(editingRecord)
-  const voiceParams = !editingRecord ? router.params : {}
+  const voiceParams = !editingRecord ? decodeVoiceParams(router.params) : {}
   const requestedTimerAction = ['start', 'pause', 'switch', 'resume', 'finish', 'reset'].includes(String(voiceParams.breastAction))
     ? String(voiceParams.breastAction) as BreastTimerAction
     : undefined
   const requestedTimerSide = voiceParams.startSide === 'left' || voiceParams.startSide === 'right'
     ? voiceParams.startSide as BreastTimerSide
     : undefined
-  const defaultDateTime = nowDateTime()
-  const voiceDateTime: DateTimeValue = editingRecord
+  const voiceDateTime = editingRecord
     ? { date: editingRecord.date, time: editingRecord.time }
-    : {
-        date: /^\d{4}-\d{2}-\d{2}$/.test(String(voiceParams.date || '')) ? String(voiceParams.date) : defaultDateTime.date,
-        time: /^\d{2}:\d{2}$/.test(String(voiceParams.time || '')) ? String(voiceParams.time) : defaultDateTime.time
-      }
+    : dateTimeFromVoiceParams(voiceParams)
   const [bootSession] = useState(() => editingRecord ? null : getBreastTimerSession())
   const hasUnfinishedBreast = Boolean(bootSession && (bootSession.activeSide || bootSession.leftSeconds > 0 || bootSession.rightSeconds > 0))
-  const initial = editingRecord
-    ? editFeedKind
-    : hasUnfinishedBreast
-      ? 'breast'
-      : tabs.some(item => item.key === String(voiceParams.tab || router.params.tab))
-        ? String(voiceParams.tab || router.params.tab)
-        : normalizeFeedKind(Taro.getStorageSync(lastFeedKindStorageKey))
+  const explicitVoiceKind = isFeedKind(voiceParams.tab) ? voiceParams.tab : ''
+  const initial = resolveFeedInitialKind({
+    editingKind: editingRecord ? editFeedKind : undefined,
+    explicitVoiceKind,
+    hasUnfinishedBreast,
+    lastKind: normalizeFeedKind(Taro.getStorageSync(lastFeedKindStorageKey))
+  })
   const [initialTimerSession] = useState(() => {
     if (editingRecord) return null
-    if (hasUnfinishedBreast) return bootSession
     if (initial !== 'breast') return null
-    return requestedTimerAction
-      ? controlBreastTimer(requestedTimerAction, requestedTimerSide)
+    if (requestedTimerAction) {
+      return controlBreastTimer(requestedTimerAction, requestedTimerSide)
+    }
+    return hasUnfinishedBreast
+      ? bootSession
       : getBreastTimerSession()
   })
   const voiceAmountMl = voiceParams.amountMl ? Number(voiceParams.amountMl) : 0
@@ -117,6 +118,7 @@ export default function FeedPage () {
   const [lastActiveSide, setLastActiveSide] = useState<BreastTimerSide | null>(initialTimerSession?.lastSide || initialActiveSide)
   const [leftSeconds, setLeftSeconds] = useState(Number(editingRecord?.meta?.leftSeconds || 0) || durationSecondsFromDetail(editingRecord?.detail || '', '左') || initialTimerSession?.leftSeconds || (voiceParams.leftMinutes ? Number(voiceParams.leftMinutes) * 60 : 0))
   const [rightSeconds, setRightSeconds] = useState(Number(editingRecord?.meta?.rightSeconds || 0) || durationSecondsFromDetail(editingRecord?.detail || '', '右') || initialTimerSession?.rightSeconds || (voiceParams.rightMinutes ? Number(voiceParams.rightMinutes) * 60 : 0))
+  const voiceConflictPromptedRef = useRef(false)
   const [reminderTime, setReminderTime] = useState(() => {
     const settings = getReminderSettings()
     return settings.times.feed || settings.time
@@ -128,9 +130,43 @@ export default function FeedPage () {
   const isBreast = active === 'breast'
   const label = tabs.find(item => item.key === active)?.label || '奶粉喂养'
   const isEditing = Boolean(editingRecord)
+  useVoicePageDiagnostics('feed', voiceParams, {
+    date: time.date,
+    time: time.time,
+    tab: active,
+    amountMl: Number.parseFloat(milk) || 0
+  })
 
   const timingActiveRef = useRef(false)
   timingActiveRef.current = activeSide != null && breastMode === 'auto' && !isEditing
+
+  useEffect(() => {
+    if (
+      voiceConflictPromptedRef.current ||
+      editingRecord ||
+      !bootSession ||
+      !hasUnfinishedBreast ||
+      !explicitVoiceKind ||
+      explicitVoiceKind === 'breast'
+    ) return
+
+    voiceConflictPromptedRef.current = true
+    void Taro.showModal({
+      title: '发现未完成的亲喂',
+      content: '已优先按本次语音打开新的喂奶记录。是否改为恢复之前的亲喂计时？',
+      confirmText: '继续本次',
+      cancelText: '恢复亲喂',
+      confirmColor: '#f75b9c'
+    }).then(result => {
+      if (result.confirm) return
+      setActive('breast')
+      setBreastMode('auto')
+      setLeftSeconds(bootSession.leftSeconds)
+      setRightSeconds(bootSession.rightSeconds)
+      setActiveSide(bootSession.activeSide)
+      setLastActiveSide(bootSession.lastSide)
+    })
+  }, [bootSession, editingRecord, explicitVoiceKind, hasUnfinishedBreast])
 
   useEffect(() => {
     if (!activeSide || breastMode !== 'auto' || isEditing) return undefined
@@ -206,10 +242,9 @@ export default function FeedPage () {
     backAfterMutation(saved?.id)
   }
   const changeFeedKind = (key: string) => {
+    if (!isFeedKind(key)) return
     setActive(key)
-    if (tabs.some(item => item.key === key)) {
-      Taro.setStorageSync(lastFeedKindStorageKey, key)
-    }
+    Taro.setStorageSync(lastFeedKindStorageKey, key)
   }
   const handleBack = () => {
     if (!timingActiveRef.current) {

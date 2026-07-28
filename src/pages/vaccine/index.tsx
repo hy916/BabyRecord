@@ -5,7 +5,8 @@ import { Card, DateTimeRow, NoteCard, PageShell, SelectRow } from '../../compone
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
 import { useAppShare } from '../../utils/app-share'
-import { dateTimeFromVoiceParams } from '../../utils/voice-date-time'
+import { dateTimeFromVoiceParams, decodeVoiceParams } from '../../utils/voice-date-time'
+import { useVoicePageDiagnostics } from '../../utils/speech-diagnostics'
 import './index.scss'
 
 const doses = ['第 1 剂', '第 2 剂', '第 3 剂', '加强剂', '其他']
@@ -15,13 +16,20 @@ export default function VaccinePage () {
   const router = useRouter()
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'vaccine')
-  const voiceParams = !editingRecord ? router.params : {}
+  const voiceParams = !editingRecord ? decodeVoiceParams(router.params) : {}
   const voiceDateTime = dateTimeFromVoiceParams(voiceParams)
   const [time, setTime] = useState<DateTimeValue>(editingRecord ? { date: editingRecord.date, time: editingRecord.time } : voiceDateTime)
   const [vaccineName, setVaccineName] = useState(String(editingRecord?.meta?.vaccineName || voiceParams.vaccineName || ''))
   const [dose, setDose] = useState(String(editingRecord?.meta?.dose || voiceParams.dose || '第 1 剂'))
   const [place, setPlace] = useState(String(editingRecord?.meta?.place || voiceParams.place || ''))
   const [note, setNote] = useState(editingRecord?.note || String(voiceParams.note || ''))
+  useVoicePageDiagnostics('vaccine', voiceParams, {
+    date: time.date,
+    time: time.time,
+    vaccineName,
+    dose,
+    place
+  })
   const isEditing = Boolean(editingRecord)
 
   const save = async () => {

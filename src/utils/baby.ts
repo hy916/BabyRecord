@@ -2,6 +2,19 @@ import Taro from '@tarojs/taro'
 
 export const babyStorageKey = 'baby-info'
 
+export type BabyInfo = {
+  name: string
+  gender: '' | '男' | '女'
+  birthday: string
+  birthTime: string
+  birthWeight: string
+  birthLength: string
+  gestationalWeeks: string
+  gestationalDays: string
+  deliveryType: '' | '顺产' | '剖腹产'
+  caregiverRole: string
+}
+
 export type StoredBabyInfo = {
   name?: string
   gender?: string

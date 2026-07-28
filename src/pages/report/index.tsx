@@ -182,7 +182,10 @@ function dayDisplay (point: ChartPoint) {
 }
 
 export default function ReportPage () {
-  useAppShare()
+  useAppShare({
+    title: '宝宝成长报告 · 记录每一天的小进步',
+    path: '/pages/report/index'
+  })
   const [records, setRecords] = useState<BabyRecord[]>([])
   const [category, setCategory] = useState<RecordType>('feed')
   const [feedMetric, setFeedMetric] = useState<FeedMetric>('feedCount')

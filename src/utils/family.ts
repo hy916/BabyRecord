@@ -72,25 +72,48 @@ export function cacheFamily (family: FamilyInfo) {
   Taro.setStorageSync(familyStorageKey, family)
 }
 
+// 模块级在途请求守卫：避免同一时刻并发调用 ensureFamily 云函数。
+// 否则两次 createFamily 事务会同时写同一份 family_bindings 文档，
+// 触发 -501001 TransactionConflict。并发调用共享同一个 Promise。
+let ensureCloudFamilyInFlight: Promise<FamilyInfo | null> | null = null
+
 export async function ensureCloudFamily (family: FamilyInfo, babyName: string, babyInfo?: FamilyBabyInfo) {
   if (!initCloud()) return family
 
-  try {
-    const response = await callCloudFunction<FamilyResponse>('family', {
-      action: 'ensureFamily',
-      familyId: family.id,
-      babyName,
-      babyInfo
-    })
-    if (!response.family) return null
-    const next = normalizeFamily(response.family)
-    cacheFamily(next)
-    return next
-  } catch (error) {
-    if (String(error).includes('你已被移出该家庭')) throw error
-    console.warn('初始化云端家庭失败，暂不启用云端同步', error)
-    return null
+  // 复用在途请求，串行化对云端的并发写，从根源消除事务冲突。
+  if (ensureCloudFamilyInFlight) return ensureCloudFamilyInFlight
+
+  const run = async (): Promise<FamilyInfo | null> => {
+    try {
+      const response = await callCloudFunction<FamilyResponse>('family', {
+        action: 'ensureFamily',
+        familyId: family.id,
+        babyName,
+        babyInfo
+      })
+      if (!response.family) return null
+      const next = normalizeFamily(response.family)
+      cacheFamily(next)
+      return next
+    } catch (error) {
+      if (String(error).includes('你已被移出该家庭')) throw error
+      // TransactionConflict(-501001) 是并发写冲突（通常是另一个在途的
+      // ensureFamily 调用），属于良性瞬时错误：本次云端同步不启用，但后续
+      // 任意同步操作会重试并自动恢复，不必以告警惊扰用户。
+      const message = String(error)
+      if (message.includes('TransactionConflict') || message.includes('-501001')) {
+        console.debug('[family] 云端家庭初始化遇到并发写冲突，稍后同步时自动重试', error)
+        return null
+      }
+      console.warn('初始化云端家庭失败，暂不启用云端同步', error)
+      return null
+    } finally {
+      ensureCloudFamilyInFlight = null
+    }
   }
+
+  ensureCloudFamilyInFlight = run()
+  return ensureCloudFamilyInFlight
 }
 
 export async function restoreCloudFamily () {

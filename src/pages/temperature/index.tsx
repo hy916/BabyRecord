@@ -5,7 +5,8 @@ import { Card, DateTimeRow, NoteCard, PageShell, SelectRow } from '../../compone
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
 import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
 import { useAppShare } from '../../utils/app-share'
-import { dateTimeFromVoiceParams } from '../../utils/voice-date-time'
+import { dateTimeFromVoiceParams, decodeVoiceParams } from '../../utils/voice-date-time'
+import { useVoicePageDiagnostics } from '../../utils/speech-diagnostics'
 import './index.scss'
 
 const temperatures = ['35.8°C', '36.0°C', '36.2°C', '36.5°C', '36.8°C', '37.0°C', '37.2°C', '37.5°C', '38.0°C', '38.5°C', '39.0°C', '39.5°C']
@@ -24,7 +25,7 @@ export default function TemperaturePage () {
   const router = useRouter()
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'temperature')
-  const voiceParams = !editingRecord ? router.params : {}
+  const voiceParams = !editingRecord ? decodeVoiceParams(router.params) : {}
   const voiceDateTime = dateTimeFromVoiceParams(voiceParams)
   const initialTemperature = editingRecord?.meta?.temperature
     ? `${editingRecord.meta.temperature}°C`
@@ -38,6 +39,12 @@ export default function TemperaturePage () {
   const [temperature, setTemperature] = useState(initialTemperature)
   const [note, setNote] = useState(editingRecord?.note || String(voiceParams.note || ''))
   const isEditing = Boolean(editingRecord)
+  useVoicePageDiagnostics('temperature', voiceParams, {
+    date: time.date,
+    time: time.time,
+    temperature,
+    part
+  })
   const status = getTempStatus(temperature)
   const save = async () => {
     const nextRecord = {

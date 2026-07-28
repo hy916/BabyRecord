@@ -3,6 +3,8 @@ import { callCloudFunction, initCloud } from './cloud'
 
 export type RecordType = 'feed' | 'diaper' | 'sleep' | 'pump' | 'food' | 'temperature' | 'medicine' | 'vaccine' | 'illness' | 'growth'
 
+export type StatRange = 'today' | 'yesterday' | 'all'
+
 export type DateTimeValue = {
   date: string
   time: string

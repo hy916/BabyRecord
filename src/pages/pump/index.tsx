@@ -3,8 +3,10 @@ import { View } from '@tarojs/components'
 import Taro, { useRouter } from '@tarojs/taro'
 import { DateTimeRow, NoteCard, PageShell, Card, SelectRow } from '../../components/ui'
 import { backAfterMutation, confirmDeleteRecord, getEditRecord, parseEditId } from '../../utils/record-edit'
-import { DateTimeValue, nowDateTime, saveRecord, updateRecord } from '../../utils/records'
+import { DateTimeValue, saveRecord, updateRecord } from '../../utils/records'
 import { useAppShare } from '../../utils/app-share'
+import { dateTimeFromVoiceParams, decodeVoiceParams } from '../../utils/voice-date-time'
+import { useVoicePageDiagnostics } from '../../utils/speech-diagnostics'
 import './index.scss'
 
 const pumpMilkOptions = ['请选择奶量', ...Array.from({ length: 60 }, (_, index) => `${(index + 1) * 5} mL`)]
@@ -19,22 +21,24 @@ export default function PumpPage () {
   const router = useRouter()
   const editId = parseEditId(router.params.editId)
   const editingRecord = getEditRecord(editId, 'pump')
-  const voiceParams = !editingRecord ? router.params : {}
+  const voiceParams = !editingRecord ? decodeVoiceParams(router.params) : {}
   const voiceLeftMl = Number(voiceParams.leftMl || 0)
   const voiceRightMl = Number(voiceParams.rightMl || 0)
-  const defaultDateTime = nowDateTime()
   const voiceDateTime: DateTimeValue = editingRecord
     ? { date: editingRecord.date, time: editingRecord.time }
-    : {
-        date: /^\d{4}-\d{2}-\d{2}$/.test(String(voiceParams.date || '')) ? String(voiceParams.date) : defaultDateTime.date,
-        time: /^\d{2}:\d{2}$/.test(String(voiceParams.time || '')) ? String(voiceParams.time) : defaultDateTime.time
-      }
+    : dateTimeFromVoiceParams(voiceParams)
   const leftMl = Number(editingRecord?.meta?.leftMl || editingRecord?.detail.match(/左\s*(\d+(?:\.\d+)?)\s*mL/)?.[1] || voiceLeftMl || 0)
   const rightMl = Number(editingRecord?.meta?.rightMl || editingRecord?.detail.match(/右\s*(\d+(?:\.\d+)?)\s*mL/)?.[1] || voiceRightMl || 0)
   const [time, setTime] = useState<DateTimeValue>(voiceDateTime)
   const [left, setLeft] = useState(leftMl > 0 ? `${leftMl} mL` : '请选择奶量')
   const [right, setRight] = useState(rightMl > 0 ? `${rightMl} mL` : '请选择奶量')
   const [note, setNote] = useState(editingRecord?.note || String(voiceParams.note || ''))
+  useVoicePageDiagnostics('pump', voiceParams, {
+    date: time.date,
+    time: time.time,
+    leftMl: Number.parseFloat(left) || 0,
+    rightMl: Number.parseFloat(right) || 0
+  })
   const isEditing = Boolean(editingRecord)
   const save = async () => {
     const nextLeftMl = Number.parseFloat(left) || 0

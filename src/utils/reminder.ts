@@ -39,6 +39,14 @@ export type OneTimeReminder = {
   failureReason?: string
 }
 
+export type OneTimeReminderDraft = {
+  id: string
+  type: OneTimeReminder['type']
+  title: string
+  date: string
+  time: string
+}
+
 export function createDefaultReminderSettings (): ReminderSettings {
   return {
     enabled: false,

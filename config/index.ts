@@ -92,6 +92,10 @@ export default defineConfig<'webpack5'>(async (merge) => {
       enable: false // Webpack 持久化缓存配置，建议开启。默认配置请参考：https://docs.taro.zone/docs/config-detail#cache
     },
     mini: {
+      // 图标/图片走本地文件引用（limit=0 关闭 base64 内联），降低主包 JS 体积与启动内存
+      imageUrlLoaderOption: {
+        limit: 0
+      },
       postcss: {
         pxtransform: {
           enable: true,

@@ -11,11 +11,11 @@ const typeKeywords: Array<{ type: RecordType; words: string[] }> = [
   { type: 'feed', words: ['喂奶', '喂养', '吃奶', '喝奶', '奶粉', '配方奶', '冲奶', '泡奶', '母乳', '亲喂', '哺乳', '瓶喂', '奶瓶喂', '奶量'] },
   { type: 'diaper', words: ['尿布', '换尿', '尿尿', '尿了', '拉屎', '拉了', '大便', '小便', '便便', '拉粑粑', '换纸尿裤', '又尿又拉'] },
   { type: 'sleep', words: ['睡觉', '入睡', '睡着', '睡到', '醒了', '起床', '睡眠', '睡了', '哄睡'] },
-  { type: 'pump', words: ['吸奶', '挤奶', '泵奶'] },
+  { type: 'pump', words: ['吸奶', '挤奶', '泵奶', '泵了'] },
   { type: 'medicine', words: ['吃药', '吃了药', '喂药', '用药', '服药', '服用', '药水', '药片', '维生素', '维D', '益生菌', '雾化'] },
-  { type: 'food', words: ['辅食', '吃东西', '吃了', '米粉', '果泥', '肉泥', '蔬菜泥'] },
-  { type: 'vaccine', words: ['疫苗', '接种', '打针'] },
-  { type: 'illness', words: ['生病', '咳嗽', '流鼻涕', '腹泻', '呕吐', '皮疹'] },
+  { type: 'food', words: ['辅食', '吃东西', '吃了', '米粉', '米糊', '果泥', '肉泥', '蔬菜泥', '菜泥', '高汤', '香蕉', '胡萝卜', '南瓜', '菠菜'] },
+  { type: 'vaccine', words: ['疫苗', '接种', '打针', '加强针', '加强剂'] },
+  { type: 'illness', words: ['生病', '发热', '咳嗽', '流鼻涕', '腹泻', '呕吐', '皮疹'] },
   { type: 'temperature', words: ['体温', '发烧', '量体温', '测温', '温度', '腋温', '额温', '耳温', '肛温', '耳朵'] }
 ]
 
@@ -305,12 +305,33 @@ function extractQuantityNumbers (text: string): number[] {
 function parseFeed (text: string): Record<string, string> {
   const params: Record<string, string> = {}
 
-  if (text.includes('亲喂') || text.includes('哺乳') || text.includes('直接喂') || (text.includes('母乳') && text.includes('亲'))) params.tab = 'breast'
-  else if ((text.includes('母乳') && (text.includes('瓶') || text.includes('挤'))) || /(?:奶瓶|瓶喂).*母乳|母乳.*(?:奶瓶|瓶喂)/.test(text)) params.tab = 'bottle'
-  else if (text.includes('奶粉') || text.includes('配方奶') || text.includes('冲奶') || text.includes('泡奶')) params.tab = 'formula'
-  else params.tab = 'formula'
+  // 喂奶类型判定：先用“母乳+瓶/挤”锁定母乳瓶喂；裸“母乳”按有无明确奶量区分
+  // （给出毫升视为瓶喂以记录奶量，否则按亲喂计时）；奶粉类归奶粉；亲喂/哺乳类归亲喂；其余默认奶粉。
+  const hasBreastMilk = text.includes('母乳')
+  const hasBottleHint = text.includes('瓶') || text.includes('挤') || /(?:奶瓶|瓶喂)/.test(text)
+  const hasFormulaHint = text.includes('奶粉') || text.includes('配方奶') || text.includes('冲奶') || text.includes('泡奶')
+  const hasNurseHint = text.includes('亲喂') || text.includes('哺乳') || text.includes('直接喂')
+
+  if (hasBreastMilk && hasBottleHint) {
+    params.tab = 'bottle'
+  } else if (hasBreastMilk) {
+    // “母乳喂养80毫升”虽未说“瓶”，但明确奶量只能来自瓶喂；没有奶量时才按亲喂。
+    params.tab = /(\d+|[零〇一二两三四五六七八九十百千]+)\s*(?:毫升|mL|ml|ML|cc|CC)/.test(text)
+      ? 'bottle'
+      : 'breast'
+  } else if (hasFormulaHint) {
+    params.tab = 'formula'
+  } else if (hasNurseHint) {
+    params.tab = 'breast'
+  } else {
+    params.tab = 'formula'
+  }
 
   const nums = extractQuantityNumbers(text)
+
+  // 提取毫升数（瓶喂用于记录奶量；亲喂分支需过滤掉该数字，避免把“80毫升”误填成“80分钟”）
+  const mlRaw = text.match(/(\d+|[零〇一二两三四五六七八九十百千]+)\s*(?:毫升|mL|ml|ML|cc|CC)/)
+  const mlValue = mlRaw ? spokenNumberToValue(mlRaw[1]) : null
 
   if (params.tab === 'breast') {
     const leftMatch = text.match(/左(?:侧|边)?(?:亲喂|直接喂|喂了?)?\s*(\d+|[零〇一二两三四五六七八九十百千]+)\s*(?:分钟|分)/)
@@ -348,17 +369,17 @@ function parseFeed (text: string): Record<string, string> {
     }
 
     if (!leftMatch && !rightMatch && !bothSidesMatch && nums.length > 0) {
-      if (nums.length >= 2) {
-        params.leftMinutes = String(nums[0])
-        params.rightMinutes = String(nums[1])
-      } else {
-        params.leftMinutes = String(nums[0])
+      const durationNums = mlValue != null ? nums.filter(n => n !== mlValue) : nums
+      if (durationNums.length >= 2) {
+        params.leftMinutes = String(durationNums[0])
+        params.rightMinutes = String(durationNums[1])
+      } else if (durationNums.length === 1) {
+        params.leftMinutes = String(durationNums[0])
       }
     }
   } else {
-    const mlMatch = text.match(/(\d+|[零〇一二两三四五六七八九十百千]+)\s*(?:毫升|mL|ml|ML|cc|CC)/)
-    if (mlMatch) {
-      params.amountMl = String(spokenNumberToValue(mlMatch[1]))
+    if (mlRaw) {
+      params.amountMl = String(mlValue)
     } else if (nums.length > 0) {
       params.amountMl = String(nums[0])
     }
@@ -370,9 +391,14 @@ function parseFeed (text: string): Record<string, string> {
 function parseDiaper (text: string): Record<string, string> {
   const params: Record<string, string> = {}
 
-  if (text.includes('又尿又拉') || ((text.includes('小便') || text.includes('尿')) && (text.includes('大便') || text.includes('拉')))) params.status = 'both'
-  else if (text.includes('大便') || text.includes('拉屎') || text.includes('拉了') || text.includes('便便') || text.includes('粑粑')) params.status = 'stool'
-  else if (text.includes('小便') || text.includes('尿尿') || text.includes('尿了')) params.status = 'pee'
+  // 注意："尿布"含"尿"字，不能仅凭裸 includes('尿') 判定为小便，否则"换尿布大便"会被误判为 both。
+  // 仅在明确排尿词命中、或含"尿"但不属于"尿布"一词时才算小便。
+  const mentionsPee = /小便|尿尿|尿了|又尿/.test(text) || (text.includes('尿') && !text.includes('尿布'))
+  const mentionsStool = text.includes('大便') || text.includes('拉屎') || text.includes('拉了') || text.includes('便便') || text.includes('粑粑') || text.includes('拉')
+
+  if (text.includes('又尿又拉') || (mentionsPee && mentionsStool)) params.status = 'both'
+  else if (mentionsStool) params.status = 'stool'
+  else if (mentionsPee) params.status = 'pee'
   else params.status = 'both'
 
   if ((params.status === 'pee' || params.status === 'both') && /(?:尿色|颜色).*正常|正常.*(?:尿色|颜色)/.test(text)) {
